@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, FileText, MoreVertical, Search, Trash2, Upload, X } from "lucide-react";
+import { FileText, MoreVertical, Search, Trash2, Upload, X } from "lucide-react";
 import { deleteAllDocuments, deleteDocument, listDocuments, uploadDocument } from "../Actions/DashboardAction.js";
 import { CircularLoader } from "../components/Loader.jsx";
 
@@ -105,7 +105,8 @@ export default function DocumentsWorkspace({ onAskDocument }) {
         const byName = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
         return byName || String(b.id).localeCompare(String(a.id));
       }
-      return (b.uploadedAt || 0) - (a.uploadedAt || 0) || String(b.id).localeCompare(String(a.id));
+      const dateOrder = (b.uploadedAt || 0) - (a.uploadedAt || 0);
+      return (sort === "Oldest" ? -dateOrder : dateOrder) || String(b.id).localeCompare(String(a.id));
     });
 
   const addFiles = async (files) => {
@@ -225,14 +226,6 @@ export default function DocumentsWorkspace({ onAskDocument }) {
     }
   };
 
-  const uploadingCount = documents.filter((item) => item.status === "Uploaded").length + pendingUpload.length;
-  const processingCount = documents.filter((item) => item.status === "Processing").length;
-  const readyCount = documents.filter((item) => item.status === "Ready").length;
-  const processingDocuments = [...pendingUpload, ...documents].filter((item) =>
-    item.status === "Uploading" || item.status === "Uploaded" || item.status === "Processing"
-  );
-  const readyDocuments = documents.filter((item) => item.status === "Ready");
-
   return (
     <main className={`workspace-page ${uploading || deleting ? "workspace-operation-loading" : ""}`}>
       {(uploading || deleting) && (
@@ -251,81 +244,67 @@ export default function DocumentsWorkspace({ onAskDocument }) {
 
       <input ref={fileInput} className="workspace-visually-hidden" type="file" accept=".pdf,.doc,.docx,.txt" multiple onChange={(event) => addFiles(event.target.files)} />
       <div className="workspace-document-controls">
-        <label>
-          <Search size={18} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" placeholder="Search by filename or keyword..." />
+        <label className="workspace-documents-search">
+          <Search size={18} aria-hidden="true" />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" placeholder="Search by filename, topic, or keyword..." aria-label="Search documents" />
         </label>
         <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
-          <option>All</option><option>Ready</option><option>Processing</option>
+          <option value="All">All statuses</option><option value="Ready">Ready</option><option value="Processing">Processing</option><option value="Failed">Failed</option>
         </select>
         <select value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Sort documents">
-          <option>Newest</option><option>Name</option>
+          <option value="Newest">Newest first</option><option value="Oldest">Oldest first</option><option value="Name">Name A–Z</option>
         </select>
-        <button type="button" className="workspace-danger-button" disabled={!documents.length || deleting || uploading} onClick={removeAllDocuments}>
-          <Trash2 size={15} /> {deleting ? "Deleting..." : "Delete all"}
-        </button>
-        <button type="button" className="workspace-primary-button" disabled={uploading || deleting} onClick={() => fileInput.current?.click()}>
+        <button type="button" className="workspace-primary-button workspace-upload-button" disabled={uploading || deleting} onClick={() => fileInput.current?.click()}>
           {uploading ? <CircularLoader label="Uploading" /> : <Upload size={15} />} Upload document
         </button>
       </div>
 
-      <section className="workspace-document-lifecycle" aria-label="Document processing status">
-        <div className={uploadingCount ? "active" : ""}>
-          <span>{uploadingCount ? uploadingCount : <Check size={14} />}</span>
-          <strong>1. Uploading</strong>
-          <small>{uploadingCount ? "Files received" : "Waiting for files"}</small>
-        </div>
-        <i />
-        <div className={processingCount ? "active" : ""}>
-          <span>{processingCount ? processingCount : <Check size={14} />}</span>
-          <strong>2. Processing</strong>
-          <small>{processingCount ? "Indexing content" : "No files processing"}</small>
-        </div>
-        <i />
-        <div className={readyCount ? "active" : ""}>
-          <span>{readyCount || 0}</span>
-          <strong>3. Ready</strong>
-          <small>{readyCount ? "Available to ask" : "Nothing ready yet"}</small>
-        </div>
-      </section>
-
-      <section className="workspace-document-layout">
-        <article className="workspace-panel">
-          <div className="workspace-panel-heading">
-            <h2>All documents</h2>
-            <span>{visibleDocuments.length} documents</span>
+      <section className={`workspace-document-layout ${selected ? "" : "details-hidden"}`}>
+        <article className="workspace-panel workspace-library-panel">
+          <div className="workspace-library-header">
+            <div>
+              <h2>All documents</h2>
+              <span>{visibleDocuments.length} {visibleDocuments.length === 1 ? "document" : "documents"}</span>
+            </div>
+            {!!documents.length && (
+              <button type="button" className="workspace-danger-button workspace-delete-all" disabled={deleting || uploading} onClick={removeAllDocuments}>
+                <Trash2 size={14} /> Delete all
+              </button>
+            )}
           </div>
-          <div className="workspace-document-grid">
-            {visibleDocuments.map((item) => (
-              <article key={item.id} className={`workspace-document-card ${selected?.id === item.id ? "selected" : ""}`}>
-                <div className="workspace-document-card-menu">
-                  <button type="button" aria-label={`Actions for ${item.name}`} onClick={() => setMenuId(menuId === item.id ? null : item.id)}>
-                    <MoreVertical size={17} />
+          <div className="workspace-library-list">
+            {visibleDocuments.map((item) => {
+              const isProcessing = ["Uploading", "Uploaded", "Processing"].includes(item.status);
+              return (
+                <article key={item.id} className={`workspace-library-row ${selected?.id === item.id ? "selected" : ""}`}>
+                  <button type="button" className="workspace-library-main" onClick={() => setSelectedId(item.id)}>
+                    <span className={`workspace-file-icon ${item.type.toLowerCase()}`}><FileText size={24} /></span>
+                    <span className="workspace-library-copy">
+                      <strong>{item.name}</strong>
+                      <small>{item.type} · {item.size} · {item.uploaded || "Recently uploaded"}</small>
+                      <span className="workspace-library-state">
+                        <em className={isProcessing ? "processing" : ""}>{item.status}</em>
+                        <small>{item.status === "Preview only" ? "Not indexed" : `${item.chunks} chunks`}</small>
+                      </span>
+                    </span>
                   </button>
-                  {menuId === item.id && (
-                    <div className="workspace-document-menu">
-                      <button type="button" onClick={() => removeDocument(item)} disabled={deleting || `${item.id}`.startsWith("uploading-")}><Trash2 size={14} /> Delete document</button>
+                  <div className="workspace-library-actions">
+                    <button type="button" className="workspace-outline-button" disabled={item.status !== "Ready"} onClick={() => onAskDocument(item)}>Ask about this</button>
+                    <button type="button" className="workspace-dark-button" onClick={() => setSelectedId(item.id)}>View details</button>
+                    <div className="workspace-library-more">
+                      <button type="button" aria-label={`Actions for ${item.name}`} onClick={() => setMenuId(menuId === item.id ? null : item.id)}>
+                        <MoreVertical size={17} />
+                      </button>
+                      {menuId === item.id && (
+                        <div className="workspace-document-menu">
+                          <button type="button" onClick={() => removeDocument(item)} disabled={deleting || `${item.id}`.startsWith("uploading-")}><Trash2 size={14} /> Delete document</button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-                <button type="button" className="workspace-document-card-main" onClick={() => setSelectedId(item.id)}>
-                  <span className={`workspace-file-icon ${item.type.toLowerCase()}`}><FileText size={24} /></span>
-                  <span>
-                    <strong>{item.name}</strong>
-                    <small>{item.type} · {item.size} · {item.uploaded}</small>
-                  </span>
-                </button>
-                <p>{item.summary}</p>
-                <span className="workspace-card-status">
-                  <em className={item.status === "Processing" ? "processing" : ""}>{item.status}</em>
-                  <small>{item.status === "Preview only" ? "Not indexed" : `${item.chunks} chunks`}</small>
-                </span>
-                <div className="workspace-card-actions">
-                  <button type="button" className="workspace-outline-button" disabled={item.status !== "Ready"} onClick={() => onAskDocument(item)}>Ask about this</button>
-                  <button type="button" className="workspace-dark-button" onClick={() => setSelectedId(item.id)}>View details</button>
-                </div>
-              </article>
-            ))}
+                  </div>
+                </article>
+              );
+            })}
           </div>
           {!visibleDocuments.length && <p className="workspace-empty">No documents match your search or filter.</p>}
         </article>

@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, FileText, Plus, Send, Sparkles, Trash2 } from "lucide-react";
+import { FileText, Plus, Sparkles } from "lucide-react";
 import { listDocuments } from "../Actions/DashboardAction.js";
 import { askChatQuestion, createChatSession, deleteChatSession, getChatMessages, listChatSessions } from "../Actions/ChatAction.js";
-import { CircularLoader } from "../components/Loader.jsx";
+import { ChatHistoryPanel, ConversationPanel, SourcesPanel } from "../components/dashboard/AskWorkspacePanels.jsx";
+
+const normalizeChatMessage = (message) => ({
+  role: message.role,
+  text: message.content ?? message.text ?? message.answer ?? "",
+  citations: Array.isArray(message.citations) ? message.citations : [],
+  createdAt: message.created_at ?? message.timestamp ?? message.createdAt ?? null,
+});
+
+const getDocumentId = (document) => document.id ?? document.document_id ?? document._id;
 
 export default function AskWorkspace({ initialDocumentId = null }) {
   const [chats, setChats] = useState([]);
@@ -13,10 +22,18 @@ export default function AskWorkspace({ initialDocumentId = null }) {
   const [messages, setMessages] = useState([]);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
-  const [documentPickerOpen, setDocumentPickerOpen] = useState(false);
+  const [selectedDocumentId, setSelectedDocumentId] = useState("");
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(true);
+  const [activeSourceIndex, setActiveSourceIndex] = useState(0);
+  const [sourceCitations, setSourceCitations] = useState(null);
   const messagesEnd = useRef(null);
+  const contextBarRef = useRef(null);
+  const documentSelectRef = useRef(null);
 
   const latestCitations = [...messages].reverse().find((message) => message.role === "assistant")?.citations || [];
+  const displayedCitations = sourceCitations ?? latestCitations;
+  const readyDocuments = documents.filter((document) => String(document.status).toLowerCase() === "ready");
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -27,8 +44,9 @@ export default function AskWorkspace({ initialDocumentId = null }) {
       .then(([chatData, documentData]) => {
         const sessions = chatData.sessions || chatData.data || [];
         const docs = documentData.documents || documentData.data || [];
+        const normalizedDocuments = docs.map((document) => ({ ...document, id: getDocumentId(document) }));
         setChats(sessions.map((session) => ({ ...session, id: session.chat_id || session.id })));
-        setDocuments(docs);
+        setDocuments(normalizedDocuments);
         if (initialDocumentId) setContext([initialDocumentId]);
         else if (sessions.length) {
           setActiveChat(sessions[0].chat_id || sessions[0].id);
@@ -43,11 +61,7 @@ export default function AskWorkspace({ initialDocumentId = null }) {
     let active = true;
     getChatMessages(activeChat)
       .then((data) => {
-        if (active) setMessages((data.messages || []).map((message) => ({
-          role: message.role,
-          text: message.content ?? message.text ?? message.answer ?? "",
-          citations: message.citations || [],
-        })));
+        if (active) setMessages((data.messages || []).map(normalizeChatMessage));
       })
       .catch((requestError) => {
         if (requestError.status === 404) {
@@ -62,9 +76,9 @@ export default function AskWorkspace({ initialDocumentId = null }) {
     return () => { active = false; };
   }, [activeChat]);
 
-  const sendMessage = async (event) => {
+  const sendMessage = async (event, messageOverride) => {
     event?.preventDefault?.();
-    const value = question.trim();
+    const value = (messageOverride ?? question).trim();
     if (!value) return;
     if (sending) return;
 
@@ -82,7 +96,7 @@ export default function AskWorkspace({ initialDocumentId = null }) {
         setMessages([]);
       }
 
-      setMessages((current) => [...current, { role: "user", text: value }]);
+      setMessages((current) => [...current, { role: "user", text: value, createdAt: new Date().toISOString() }]);
       setQuestion("");
       let response;
       try {
@@ -97,14 +111,14 @@ export default function AskWorkspace({ initialDocumentId = null }) {
       }
       const answer = response.answer ?? response.content ?? response.text ?? response.data?.answer;
       if (!answer) throw new Error("The assistant returned an empty answer.");
-      setMessages((current) => [...current, { role: "assistant", text: answer, citations: response.citations || [] }]);
+      const responseCitations = response.citations ?? response.data?.citations;
+      const citations = Array.isArray(responseCitations) ? responseCitations : [];
+      setMessages((current) => [...current, { role: "assistant", text: answer, citations, createdAt: new Date().toISOString() }]);
+      setActiveSourceIndex(0);
+      setSourceCitations(null);
       try {
         const savedMessages = await getChatMessages(sessionId);
-        setMessages((savedMessages.messages || savedMessages.data || []).map((message) => ({
-          role: message.role,
-          text: message.content ?? message.text ?? message.answer ?? "",
-          citations: message.citations || [],
-        })));
+        setMessages((savedMessages.messages || savedMessages.data || []).map(normalizeChatMessage));
       } catch (messageError) {
         if (messageError.status !== 404) throw messageError;
       }
@@ -118,19 +132,54 @@ export default function AskWorkspace({ initialDocumentId = null }) {
 
   const newChat = async () => {
     try {
+      setError("");
       const session = await createChatSession("New conversation", context);
-      setChats((current) => [{ ...session, id: session.chat_id }, ...current]);
-      setActiveChat(session.chat_id);
+      const sessionId = session.chat_id || session.id;
+      if (!sessionId) throw new Error("The chat session could not be created.");
+      setChats((current) => [{ ...session, id: sessionId }, ...current]);
+      setActiveChat(sessionId);
       setMessages([]);
+      setSourceCitations(null);
+      setActiveSourceIndex(0);
     } catch (requestError) {
       setError(requestError.message || "Unable to create a conversation.");
     }
   };
 
   const removeChat = async (sessionId) => {
-    await deleteChatSession(sessionId);
-    setChats((current) => current.filter((chat) => chat.chat_id !== sessionId));
-    if (activeChat === sessionId) setActiveChat(null);
+    try {
+      await deleteChatSession(sessionId);
+      setChats((current) => current.filter((chat) => String(chat.chat_id || chat.id) !== String(sessionId)));
+      if (String(activeChat) === String(sessionId)) {
+        setActiveChat(null);
+        setMessages([]);
+        setSourceCitations(null);
+        setActiveSourceIndex(0);
+      }
+    } catch (requestError) {
+      setError(requestError.message || "Unable to delete this conversation.");
+    }
+  };
+
+  const selectChat = (chat) => {
+    setMessages([]);
+    setSourceCitations(null);
+    setActiveSourceIndex(0);
+    setError("");
+    setActiveChat(chat.chat_id || chat.id);
+    setContext(Array.isArray(chat.document_ids) ? chat.document_ids : []);
+  };
+
+  const addDocumentToContext = () => {
+    const selectedDocument = readyDocuments.find((document) => String(document.id) === selectedDocumentId);
+    if (!selectedDocument) return;
+    setContext((current) => current.some((id) => String(id) === String(selectedDocument.id)) ? current : [...current, selectedDocument.id]);
+    setSelectedDocumentId("");
+  };
+
+  const focusDocumentPicker = () => {
+    contextBarRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    documentSelectRef.current?.focus();
   };
 
   return (
@@ -139,115 +188,79 @@ export default function AskWorkspace({ initialDocumentId = null }) {
         <div>
           <p>Grounded answers / Workspace assistant</p>
           <h1>Ask উপলব্ধি</h1>
-          <span>Ask questions across your documents and inspect the sources behind each answer.</span>
+          <span>Ask questions across your selected documents and inspect the sources behind each answer.</span>
         </div>
         <button className="workspace-primary-button" type="button" onClick={newChat}><Plus size={15} /> New chat</button>
       </div>
 
-      <section className="workspace-context-bar">
+      <section className="workspace-context-bar" aria-label="Selected documents in context" ref={contextBarRef}>
         <strong><Sparkles size={15} /> In context</strong>
-        <div>
-          {context.map((id) => (
-            <span key={id}><FileText size={13} /> {documents.find((document) => document.id === id)?.title || "Document"}<button type="button" onClick={() => setContext((current) => current.filter((item) => item !== id))}>×</button></span>
-          ))}
+        <div className="workspace-context-documents">
+          {context.length ? context.map((id) => {
+            const document = documents.find((item) => String(item.id) === String(id));
+            return (
+              <span className="workspace-context-item" key={id}>
+                <FileText size={13} />
+                <span>{document?.title || document?.filename || "Document"}</span>
+                <button type="button" aria-label={`Remove ${document?.title || "document"} from context`} onClick={() => setContext((current) => current.filter((item) => String(item) !== String(id)))}>×</button>
+              </span>
+            );
+          }) : <p className="workspace-context-empty">No documents selected. Add a ready document to ask questions.</p>}
         </div>
         <div className="workspace-document-picker">
-          <button type="button" className="workspace-picker-trigger" onClick={() => setDocumentPickerOpen((open) => !open)}><Plus size={14} /> Add Ready document</button>
-          {documentPickerOpen && (
-            <div className="workspace-picker-menu">
-              {documents.filter((document) => document.status === "ready").map((document) => (
-                <label key={document.id}>
-                  <input type="checkbox" checked={context.includes(document.id)} onChange={() => setContext((current) => current.includes(document.id) ? current.filter((id) => id !== document.id) : [...current, document.id])} />
-                  <FileText size={14} />
-                  <span>{document.title || document.filename}</span>
-                </label>
-              ))}
-              {!documents.some((document) => document.status === "ready") && <p>No Ready documents yet.</p>}
-            </div>
-          )}
+          <label className="workspace-visually-hidden" htmlFor="ask-context-select">Choose a document to add to context</label>
+          <select id="ask-context-select" ref={documentSelectRef} value={selectedDocumentId} onChange={(event) => setSelectedDocumentId(event.target.value)}>
+            <option value="">Add a document...</option>
+            {readyDocuments.filter((document) => !context.some((id) => String(id) === String(document.id))).map((document) => (
+              <option key={document.id} value={String(document.id)}>{document.title || document.filename || "Untitled document"}</option>
+            ))}
+          </select>
+          <button type="button" onClick={addDocumentToContext} disabled={!selectedDocumentId}>
+            <Plus size={14} /> Add
+          </button>
         </div>
       </section>
 
-      <section className="workspace-ask-grid">
-        <aside className="workspace-panel workspace-chat-history">
-          <div className="workspace-history-heading"><h2>Chat History</h2><button type="button" onClick={newChat} aria-label="New chat"><Plus size={17} /></button></div>
-          <div className="workspace-history-list">
-            {!chats.length && <p className="workspace-empty">No conversations yet.</p>}
-            {chats.map((chat) => (
-                    <article key={chat.id} className={activeChat === chat.id ? "active" : ""}>
-                      <button type="button" onClick={() => { setActiveChat(chat.id); setContext(chat.document_ids || []); }}>
-                        <strong>{chat.title || "Untitled conversation"}</strong>
-                        <span>{new Date(chat.updated_at).toLocaleDateString()}</span>
-                      </button>
-                      <button type="button" aria-label={`Delete ${chat.title}`} onClick={() => removeChat(chat.id)}><Trash2 size={13} /></button>
-                    </article>
-                  ))}
-          </div>
-        </aside>
-
-        <section className="workspace-panel workspace-chat-panel">
-          <div className="workspace-chat-heading">
-            <div><strong>{chats.find((chat) => chat.id === activeChat)?.title || "New conversation"}</strong><span>Answers reference the documents selected above</span></div>
-          </div>
-          {error && <p className="workspace-chat-error" role="alert">{error}</p>}
-          <div className="workspace-chat-messages">
-            {!messages.length && (
-              <div className="workspace-ask-empty"><span><Bot size={20} /></span><div><strong>Welcome to Ask উপলব্ধি</strong><p>Select documents and ask a question about their contents.</p></div></div>
-            )}
-            {messages.map((message, index) => (
-              <div key={`${message.role}-${index}`} className={`workspace-message ${message.role}`}>
-                {message.role === "assistant" && <span className="workspace-message-mark"><Bot size={17} /></span>}
-                <div>
-                  {message.role === "assistant" && <strong>উপলব্ধি</strong>}
-                  <p>{message.text}</p>
-                </div>
-              </div>
-            ))}
-            {sending && (
-              <div className="workspace-message assistant workspace-thinking">
-                <span className="workspace-message-mark"><Bot size={17} /></span>
-                <div><strong>উপলব্ধি</strong><span><i /><i /><i /></span></div>
-              </div>
-            )}
-            <div ref={messagesEnd} />
-          </div>
-          <div className="workspace-ask-prompts">
-            {["Give me a 30-second overview", "Create a study plan", "Explain step by step"].map((prompt) => (
-              <button type="button" key={prompt} onClick={() => setQuestion(prompt)}>{prompt}</button>
-            ))}
-          </div>
-          <form className="workspace-composer" onSubmit={sendMessage}>
-            <textarea rows="2" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask anything about your documents..." onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                sendMessage(event);
-              }
-            }} />
-            <button type="submit" aria-label={sending ? "Sending message" : "Send message"} disabled={!question.trim() || sending}>
-              {sending ? <CircularLoader label="Sending" /> : <Send size={18} />}
-            </button>
-          </form>
-        </section>
-
-        <aside className="workspace-panel workspace-sources-panel">
-          <div className="workspace-sources-heading"><h2>Sources</h2><span>{latestCitations.length} citations</span></div>
-          {latestCitations.length ? (
-            <div className="workspace-source-list">
-              {latestCitations.map((citation, index) => {
-                const document = documents.find((item) => String(item.id) === String(citation.document_id));
-                const name = document?.title || document?.filename || `Document ${index + 1}`;
-                const extension = name.split(".").pop()?.toUpperCase() || "DOC";
-                return (
-                  <article key={citation.chunk_id || `${citation.document_id}-${index}`}>
-                    <span>{extension}</span>
-                    <div><strong>{name}</strong><small>{citation.page ? `Page ${citation.page}` : `Chunk ${citation.chunk_id || index + 1}`}</small></div>
-                    <p>{citation.text}</p>
-                  </article>
-                );
-              })}
-            </div>
-          ) : <p className="workspace-empty">Sources cited by the current answer will appear here.</p>}
-        </aside>
+      <section className={`workspace-ask-grid ${historyCollapsed ? "history-collapsed" : ""} ${sourcesOpen ? "" : "sources-hidden"}`}>
+        <ChatHistoryPanel
+          chats={chats}
+          activeChat={activeChat}
+          collapsed={historyCollapsed}
+          onToggleCollapsed={() => setHistoryCollapsed((collapsed) => !collapsed)}
+          onNewChat={newChat}
+          onSelectChat={selectChat}
+          onRemoveChat={removeChat}
+        />
+        <ConversationPanel
+          title={chats.find((chat) => String(chat.chat_id || chat.id) === String(activeChat))?.title || "New conversation"}
+          contextCount={context.length}
+          messages={messages}
+          citations={latestCitations}
+          error={error}
+          sending={sending}
+          question={question}
+          setQuestion={setQuestion}
+          onSendMessage={sendMessage}
+          onClearContext={() => setContext([])}
+          sourcesOpen={sourcesOpen}
+          onShowSources={() => setSourcesOpen(true)}
+          onAddDocuments={focusDocumentPicker}
+          onCitationSelect={(index, citationList) => {
+            setActiveSourceIndex(index);
+            setSourceCitations(citationList);
+            setSourcesOpen(true);
+          }}
+          messagesEndRef={messagesEnd}
+        />
+        {sourcesOpen && (
+          <SourcesPanel
+            citations={displayedCitations}
+            documents={documents}
+            activeSourceIndex={activeSourceIndex}
+            onSelectSource={setActiveSourceIndex}
+            onClose={() => setSourcesOpen(false)}
+          />
+        )}
       </section>
     </main>
   );

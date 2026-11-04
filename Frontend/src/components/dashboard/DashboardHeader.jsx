@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, ChevronDown, Menu, Search, X } from "lucide-react";
+import { Bell, ChevronDown, Layers, Menu, Search, X } from "lucide-react";
 import { LogoMark } from "../Logo.jsx";
 
 export default function DashboardHeader({ onNavigate, activeView = "Dashboard", user }) {
@@ -31,13 +31,15 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
         className="dashboard-mobile-menu"
         type="button"
         aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+        aria-expanded={menuOpen}
+        aria-controls="dashboard-mobile-navigation"
         onClick={() => setMenuOpen((value) => !value)}
       >
         {menuOpen ? <X size={20} /> : <Menu size={20} />}
       </button>
 
       <button className="dashboard-brand" type="button" onClick={() => navigate("Dashboard")}>
-        <LogoMark className="dashboard-brand-mark" />
+        <LogoMark className="dashboard-brand-mark" tone="workspace" />
         <span>
           <strong>উপলব্ধি</strong>
           <small>Understand more</small>
@@ -45,8 +47,8 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
       </button>
 
       <nav className="dashboard-nav" aria-label="Dashboard navigation">
-{["Dashboard", "Documents", "Ask উপলব্ধি", "Profile", "Settings"].map((item) => (
-            <button
+        {["Dashboard", "Documents", "Ask উপলব্ধি"].map((item) => (
+          <button
             key={item}
             type="button"
             className={activeView === item ? "active" : ""}
@@ -68,6 +70,8 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
             className="dashboard-icon-button"
             type="button"
             aria-label="Notifications"
+            aria-expanded={notificationsOpen}
+            aria-controls="dashboard-notifications"
             onClick={() => {
               setNotificationsOpen((value) => !value);
               setProfileOpen(false);
@@ -77,7 +81,7 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
             <span className="dashboard-notification-dot" />
           </button>
           {notificationsOpen && (
-            <div className="dashboard-popover dashboard-notifications">
+            <div id="dashboard-notifications" className="dashboard-popover dashboard-notifications">
               <strong>Notifications</strong>
               <div className="dashboard-notification unread">
                 <b>Support knowledge base is processing</b>
@@ -90,6 +94,16 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
             </div>
           )}
         </div>
+
+        <button
+          className="dashboard-icon-button dashboard-library-shortcut"
+          type="button"
+          aria-label="Open documents"
+          title="Open documents"
+          onClick={() => navigate("Documents")}
+        >
+          <Layers size={19} />
+        </button>
 
         <div className="dashboard-popover-wrap">
           <button
@@ -121,8 +135,8 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
       </div>
 
       {menuOpen && (
-        <nav className="dashboard-mobile-nav" aria-label="Mobile dashboard navigation">
-{["Dashboard", "Documents", "Ask উপলব্ধি", "Profile", "Settings"].map((item) => (
+        <nav id="dashboard-mobile-navigation" className="dashboard-mobile-nav" aria-label="Mobile dashboard navigation">
+          {["Dashboard", "Documents", "Ask উপলব্ধি"].map((item) => (
             <button
               key={item}
               type="button"

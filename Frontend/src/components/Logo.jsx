@@ -5,8 +5,9 @@ import { Link } from "react-router-dom";
  * Represents the intelligent AI assistant that reads, indexes, and answers questions.
  */
 export function LogoMark({ className = "size-9", tone = "dark" }) {
-  const isDark = tone === "dark";
-  const badgeBg = isDark ? "#5ff2b0" : "#07110e";
+  const isWorkspace = tone === "workspace";
+  const isDark = tone === "dark" || isWorkspace;
+  const badgeBg = isWorkspace ? "#2EE6A6" : isDark ? "#5ff2b0" : "#07110e";
   const robotHead = isDark ? "#07110e" : "#5ff2b0";
   const eyeColor = isDark ? "#5ff2b0" : "#07110e";
   const visorColor = isDark ? "#12251e" : "#e6faf0";

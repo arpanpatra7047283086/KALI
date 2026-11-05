@@ -1,11 +1,27 @@
-import { useEffect, useState } from "react";
+import useSWR from "swr";
 import { ArrowRight, FileText, MessageSquareText, Upload } from "lucide-react";
-import { listDocuments } from "../../Actions/DashboardAction.js";
-import { listChatSessions } from "../../Actions/ChatAction.js";
+import {
+  listWorkspaceDocuments,
+  WORKSPACE_DOCUMENTS_CACHE_KEY,
+} from "../../Actions/DashboardAction.js";
+import {
+  listChatSessions,
+  WORKSPACE_CHAT_SESSIONS_CACHE_KEY,
+} from "../../Actions/ChatAction.js";
+
+const getRows = (response, key) => {
+  if (Array.isArray(response)) return response;
+  if (Array.isArray(response?.[key])) return response[key];
+  if (Array.isArray(response?.data?.[key])) return response.data[key];
+  if (Array.isArray(response?.data)) return response.data;
+  return [];
+};
 
 const formatDate = (value) => {
   if (!value) return "";
-  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(date);
 };
 
 const statusLabel = (status) => ({
@@ -13,7 +29,7 @@ const statusLabel = (status) => ({
   processing: "Processing",
   ready: "Ready",
   failed: "Failed",
-}[status] || status || "Unknown");
+}[String(status || "").toLowerCase()] || status || "Unknown");
 
 const greeting = () => {
   const hour = new Date().getHours();
@@ -23,40 +39,46 @@ const greeting = () => {
 };
 
 export default function DashboardBody({ onNavigate, userName = "there", onSignOut }) {
-  const [documents, setDocuments] = useState([]);
-  const [chats, setChats] = useState([]);
-  const [documentTotal, setDocumentTotal] = useState(0);
-  const [chatTotal, setChatTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const {
+    data: documentData,
+    error: documentError,
+    isLoading: documentsLoading,
+  } = useSWR(
+    WORKSPACE_DOCUMENTS_CACHE_KEY,
+    () => listWorkspaceDocuments({ page: 1, limit: 100 }),
+    {
+      refreshInterval: (currentData) => {
+        const rows = getRows(currentData, "documents");
+        return rows.some((document) => ["uploaded", "processing"].includes(String(document.status || "").toLowerCase()))
+          ? 2500
+          : 0;
+      },
+    },
+  );
+  const {
+    data: chatData,
+    error: chatError,
+    isLoading: chatsLoading,
+  } = useSWR(
+    WORKSPACE_CHAT_SESSIONS_CACHE_KEY,
+    () => listChatSessions(1, 100),
+    { revalidateOnFocus: true },
+  );
 
-  useEffect(() => {
-    let active = true;
-
-    Promise.all([listDocuments({ page: 1, limit: 100 }), listChatSessions(1, 100)])
-      .then(([documentData, chatData]) => {
-        if (!active) return;
-        const documentRows = documentData?.documents || [];
-        const chatRows = chatData?.sessions || [];
-        setDocuments(documentRows);
-        setChats(chatRows);
-        setDocumentTotal(documentData?.total ?? documentRows.length);
-        setChatTotal(chatData?.total ?? chatRows.length);
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError.message || "Unable to load workspace data.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => { active = false; };
-  }, []);
-
-  const readyCount = documents.filter((document) => document.status === "ready").length;
-  const processingCount = documents.filter((document) => document.status === "processing").length;
-  const recentDocuments = [...documents].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 4);
-  const recentChats = [...chats].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).slice(0, 5);
+  const documents = getRows(documentData, "documents");
+  const chats = getRows(chatData, "sessions");
+  const documentTotal = documentData?.total ?? documentData?.data?.total ?? documents.length;
+  const chatTotal = chatData?.total ?? chatData?.data?.total ?? chats.length;
+  const loading = documentsLoading || chatsLoading;
+  const error = documentError?.message || chatError?.message || "";
+  const readyCount = documents.filter((document) => String(document.status).toLowerCase() === "ready").length;
+  const processingCount = documents.filter((document) => ["uploaded", "processing"].includes(String(document.status).toLowerCase())).length;
+  const recentDocuments = [...documents]
+    .sort((a, b) => (new Date(b.created_at || 0).getTime() || 0) - (new Date(a.created_at || 0).getTime() || 0))
+    .slice(0, 4);
+  const recentChats = [...chats]
+    .sort((a, b) => (new Date(b.updated_at || 0).getTime() || 0) - (new Date(a.updated_at || 0).getTime() || 0))
+    .slice(0, 5);
 
   return (
     <main className="dashboard-main">
@@ -80,7 +102,7 @@ export default function DashboardBody({ onNavigate, userName = "there", onSignOu
         <article>
           <div className="dashboard-stat-top"><span>Ready to query</span><MessageSquareText size={18} /></div>
           <strong>{readyCount}</strong>
-          <p>{processingCount ? `${processingCount} document${processingCount === 1 ? "" : "s"} being processed` : "Documents ready to query"}</p>
+          <p>{processingCount ? `${processingCount} document${processingCount === 1 ? "" : "s"} processing or queued` : "Documents ready to query"}</p>
         </article>
         <article>
           <div className="dashboard-stat-top"><span>Conversations</span><MessageSquareText size={18} /></div>
@@ -89,7 +111,7 @@ export default function DashboardBody({ onNavigate, userName = "there", onSignOu
         </article>
       </section>
 
-      {error && <p className="dashboard-empty-state dashboard-error">{error}</p>}
+      {error && <p className="dashboard-empty-state dashboard-error" role="alert">{error}</p>}
 
       <section className="dashboard-content-grid">
         <article className="dashboard-panel dashboard-conversations">
@@ -100,7 +122,12 @@ export default function DashboardBody({ onNavigate, userName = "there", onSignOu
           <div>
             {loading && <p className="dashboard-empty-state">Loading workspace activity...</p>}
             {!loading && recentChats.map((chat) => (
-              <button className="dashboard-conversation-row" type="button" key={chat.chat_id} onClick={() => onNavigate("Ask উপলব্ধি")}>
+              <button
+                className="dashboard-conversation-row"
+                type="button"
+                key={chat.chat_id || chat.id}
+                onClick={() => onNavigate("Ask উপলব্ধি", chat.chat_id || chat.id)}
+              >
                 <span className="dashboard-row-icon"><MessageSquareText size={17} /></span>
                 <span><strong>{chat.title || "Untitled conversation"}</strong><small>Updated {formatDate(chat.updated_at)}</small></span>
                 <ArrowRight size={16} />
@@ -117,10 +144,15 @@ export default function DashboardBody({ onNavigate, userName = "there", onSignOu
           </div>
           <div>
             {recentDocuments.map((document) => (
-              <button className="dashboard-document-row" type="button" key={document.id} onClick={() => onNavigate("Documents")}>
+              <button
+                className="dashboard-document-row"
+                type="button"
+                key={document.id || document.document_id || document._id}
+                onClick={() => onNavigate("Documents", document.id || document.document_id || document._id)}
+              >
                 <span className="dashboard-file-icon"><FileText size={18} /></span>
                 <span><strong>{document.title || document.filename}</strong><small>{document.filename} · {formatDate(document.created_at)}</small></span>
-                <em className={document.status === "processing" ? "processing" : ""}>{statusLabel(document.status)}</em>
+                <em className={["processing", "uploaded"].includes(String(document.status).toLowerCase()) ? "processing" : ""}>{statusLabel(document.status)}</em>
               </button>
             ))}
             {!loading && !recentDocuments.length && !error && <p className="dashboard-empty-state">No documents yet.</p>}

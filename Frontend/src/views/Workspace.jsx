@@ -20,20 +20,46 @@ export default function Workspace() {
     location.hash === "#documents" ? "Documents" : location.hash === "#ask" ? "Ask উপলব্ধি" : "Dashboard",
   );
   const [initialDocumentId, setInitialDocumentId] = useState(null);
+  const [initialChatId, setInitialChatId] = useState(null);
 
   const onSignOut = () => {
     signOut();
     navigate("/login", { replace: true });
   };
 
-  const handleNavigate = (view) => {
-    if (view === "Documents") { setActiveView("Documents"); navigate("/workspace#documents"); }
-    else if (view === "Ask উপলব্ধি") { setActiveView("Ask উপলব্ধি"); navigate("/workspace#ask"); }
-    else if (view === "Dashboard") { setActiveView("Dashboard"); navigate("/dashboard"); }
-    else if (view === "Profile") { setActiveView("Profile"); navigate("/workspace#profile"); }
-    else if (view === "Settings") { setActiveView("Settings"); navigate("/workspace#settings"); }
-    else if (view === "Help") { setActiveView("Help"); navigate("/contact"); }
-    else if (view === "Sign out") onSignOut();
+  const handleNavigate = (view, targetId = null) => {
+    if (view === "Documents") {
+      setInitialDocumentId(targetId);
+      setInitialChatId(null);
+      setActiveView("Documents");
+      navigate("/workspace#documents");
+    } else if (view === "Ask উপলব্ধি") {
+      setInitialChatId(targetId);
+      setInitialDocumentId(null);
+      setActiveView("Ask উপলব্ধি");
+      navigate("/workspace#ask");
+    } else if (view === "Dashboard") {
+      setInitialDocumentId(null);
+      setInitialChatId(null);
+      setActiveView("Dashboard");
+      navigate("/dashboard");
+    } else if (view === "Profile") {
+      setActiveView("Profile");
+      navigate("/workspace#profile");
+    } else if (view === "Settings") {
+      setActiveView("Settings");
+      navigate("/workspace#settings");
+    } else if (view === "Help") {
+      setActiveView("Help");
+      navigate("/contact");
+    } else if (view === "Sign out") onSignOut();
+  };
+
+  const askAboutDocument = (document) => {
+    setInitialDocumentId(document?.id || null);
+    setInitialChatId(null);
+    setActiveView("Ask উপলব্ধি");
+    navigate("/workspace#ask");
   };
 
   useEffect(() => {
@@ -50,8 +76,8 @@ export default function Workspace() {
     <div className="dashboard-app">
       <DashboardHeader onNavigate={handleNavigate} activeView={activeView} user={user} />
       {activeView === "Dashboard" && <DashboardBody onNavigate={handleNavigate} userName={firstName} onSignOut={onSignOut} />}
-      {activeView === "Documents" && <DocumentsWorkspace onAskDocument={(document) => { setInitialDocumentId(document?.id || null); handleNavigate("Ask উপলব্ধি"); }} />}
-      {activeView === "Ask উপলব্ধি" && <AskWorkspace initialDocumentId={initialDocumentId} />}
+      {activeView === "Documents" && <DocumentsWorkspace initialDocumentId={initialDocumentId} onAskDocument={askAboutDocument} />}
+      {activeView === "Ask উপলব্ধি" && <AskWorkspace initialDocumentId={initialDocumentId} initialChatId={initialChatId} />}
       {activeView === "Profile" && <ProfileSettings mode="Profile" />}
       {activeView === "Settings" && <ProfileSettings mode="Settings" />}
       <DashboardFooter />

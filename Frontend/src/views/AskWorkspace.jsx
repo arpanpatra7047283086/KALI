@@ -1,27 +1,54 @@
 import { useEffect, useRef, useState } from "react";
+import useSWR, { mutate as mutateSWR } from "swr";
 import { FileText, Plus, Sparkles } from "lucide-react";
-import { listDocuments } from "../Actions/DashboardAction.js";
-import { askChatQuestion, createChatSession, deleteChatSession, getChatMessages, listChatSessions } from "../Actions/ChatAction.js";
+import {
+  listWorkspaceDocuments,
+  WORKSPACE_DOCUMENTS_CACHE_KEY,
+} from "../Actions/DashboardAction.js";
+import {
+  askChatQuestion,
+  createChatSession,
+  deleteChatSession,
+  getChatMessages,
+  listChatSessions,
+  WORKSPACE_CHAT_SESSIONS_CACHE_KEY,
+} from "../Actions/ChatAction.js";
 import { ChatHistoryPanel, ConversationPanel, SourcesPanel } from "../components/dashboard/AskWorkspacePanels.jsx";
 
+const getSessionId = (session) => session.chat_id ?? session.id;
+const getDocumentId = (document) => document.id ?? document.document_id ?? document._id;
+
+const getRows = (response, key) => {
+  const payload = response?.data ?? response;
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.[key])) return payload[key];
+  if (Array.isArray(payload?.items)) return payload.items;
+  return [];
+};
+
 const normalizeChatMessage = (message) => ({
-  role: message.role,
-  text: message.content ?? message.text ?? message.answer ?? "",
-  citations: Array.isArray(message.citations) ? message.citations : [],
+  role: String(message.role ?? message.sender ?? message.message_type ?? "assistant").toLowerCase(),
+  text: message.content ?? message.text ?? message.answer ?? message.question ?? "",
+  citations: Array.isArray(message.citations)
+    ? message.citations
+    : Array.isArray(message.sources)
+      ? message.sources
+      : [],
   createdAt: message.created_at ?? message.timestamp ?? message.createdAt ?? null,
 });
 
-const getDocumentId = (document) => document.id ?? document.document_id ?? document._id;
+const withSessions = (currentData, update) => {
+  const sessions = getRows(currentData, "sessions");
+  return { ...(currentData && !Array.isArray(currentData) ? currentData : {}), sessions: update(sessions) };
+};
 
-export default function AskWorkspace({ initialDocumentId = null }) {
-  const [chats, setChats] = useState([]);
+export default function AskWorkspace({ initialDocumentId = null, initialChatId = null }) {
   const [activeChat, setActiveChat] = useState(null);
-  const [documents, setDocuments] = useState([]);
   const [context, setContext] = useState([]);
   const [question, setQuestion] = useState("");
-  const [messages, setMessages] = useState([]);
-  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [sending, setSending] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState(null);
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(true);
@@ -30,73 +57,110 @@ export default function AskWorkspace({ initialDocumentId = null }) {
   const messagesEnd = useRef(null);
   const contextBarRef = useRef(null);
   const documentSelectRef = useRef(null);
+  const appliedInitialChatId = useRef(null);
 
+  const {
+    data: chatData,
+    error: chatError,
+    mutate: mutateSessions,
+  } = useSWR(
+    WORKSPACE_CHAT_SESSIONS_CACHE_KEY,
+    () => listChatSessions(1, 100),
+    { revalidateOnFocus: true },
+  );
+  const {
+    data: documentData,
+    error: documentError,
+  } = useSWR(
+    WORKSPACE_DOCUMENTS_CACHE_KEY,
+    () => listWorkspaceDocuments({ page: 1, limit: 100 }),
+    {
+      refreshInterval: (currentData) => getRows(currentData, "documents").some((document) =>
+        ["uploaded", "processing"].includes(String(document.status || "").toLowerCase())
+      ) ? 2500 : 0,
+    },
+  );
+  const chats = getRows(chatData, "sessions").map((session) => ({ ...session, id: String(getSessionId(session)) }));
+  const documents = getRows(documentData, "documents").map((document) => ({ ...document, id: getDocumentId(document) }));
+  const readyDocuments = documents.filter((document) => String(document.status).toLowerCase() === "ready");
+  const messagesKey = activeChat ? ["chat-messages", String(activeChat)] : null;
+  const {
+    data: messageData,
+    error: messageError,
+  } = useSWR(
+    messagesKey,
+    ([, sessionId]) => getChatMessages(sessionId),
+  );
+  const persistedMessages = getRows(messageData, "messages").map(normalizeChatMessage);
+  const visiblePendingMessages = pendingMessage && String(pendingMessage.sessionId) === String(activeChat)
+    ? [pendingMessage.user, pendingMessage.assistant].filter(Boolean)
+    : [];
+  const messages = [...persistedMessages, ...visiblePendingMessages];
   const latestCitations = [...messages].reverse().find((message) => message.role === "assistant")?.citations || [];
   const displayedCitations = sourceCitations ?? latestCitations;
-  const readyDocuments = documents.filter((document) => String(document.status).toLowerCase() === "ready");
+  const messageLoadError = messageError?.status === 404
+    ? "This conversation could not be found. Start a new chat to continue."
+    : messageError?.message;
+  const error = actionError || messageLoadError || chatError?.message || documentError?.message || "";
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, sending]);
+  }, [messages.length, sending]);
 
   useEffect(() => {
-    Promise.all([listChatSessions(1, 100), listDocuments({ page: 1, limit: 100 })])
-      .then(([chatData, documentData]) => {
-        const sessions = chatData.sessions || chatData.data || [];
-        const docs = documentData.documents || documentData.data || [];
-        const normalizedDocuments = docs.map((document) => ({ ...document, id: getDocumentId(document) }));
-        setChats(sessions.map((session) => ({ ...session, id: session.chat_id || session.id })));
-        setDocuments(normalizedDocuments);
-        if (initialDocumentId) setContext([initialDocumentId]);
-        else if (sessions.length) {
-          setActiveChat(sessions[0].chat_id || sessions[0].id);
-          setContext(sessions[0].document_ids || []);
-        }
-      })
-      .catch((requestError) => setError(requestError.message || "Unable to load workspace chats."));
+    if (!initialDocumentId) return;
+    setContext([initialDocumentId]);
   }, [initialDocumentId]);
 
   useEffect(() => {
-    if (!activeChat) return;
-    let active = true;
-    getChatMessages(activeChat)
-      .then((data) => {
-        if (active) setMessages((data.messages || []).map(normalizeChatMessage));
-      })
-      .catch((requestError) => {
-        if (requestError.status === 404) {
-          setChats((current) => current.filter((chat) => (chat.chat_id || chat.id) !== activeChat));
-          setActiveChat(null);
-          setMessages([]);
-          setError("");
-          return;
-        }
-        setError(requestError.message || "Unable to load messages.");
-      });
-    return () => { active = false; };
-  }, [activeChat]);
+    if (!chats.length) return;
+    const requestedSession = initialChatId == null
+      ? null
+      : chats.find((session) => String(getSessionId(session)) === String(initialChatId));
+    if (requestedSession && appliedInitialChatId.current !== String(initialChatId)) {
+      const sessionId = String(getSessionId(requestedSession));
+      appliedInitialChatId.current = sessionId;
+      setActiveChat(sessionId);
+      if (!initialDocumentId) setContext(Array.isArray(requestedSession.document_ids) ? requestedSession.document_ids : []);
+      return;
+    }
+    if (initialChatId == null) appliedInitialChatId.current = null;
+    if (!activeChat) {
+      const firstSession = requestedSession || chats[0];
+      setActiveChat(String(getSessionId(firstSession)));
+      if (!initialDocumentId) setContext(Array.isArray(firstSession.document_ids) ? firstSession.document_ids : []);
+    }
+  }, [activeChat, chats, initialChatId, initialDocumentId]);
+
+  const updateSessionCache = async (session, sessionId) => {
+    await mutateSessions((current) => withSessions(current, (sessions) => [
+      { ...session, id: sessionId },
+      ...sessions.filter((item) => String(getSessionId(item)) !== String(sessionId)),
+    ]), { revalidate: false });
+  };
 
   const sendMessage = async (event, messageOverride) => {
     event?.preventDefault?.();
     const value = (messageOverride ?? question).trim();
-    if (!value) return;
-    if (sending) return;
+    if (!value || sending) return;
+
+    const userMessage = { role: "user", text: value, createdAt: new Date().toISOString() };
+    let sessionId = activeChat;
 
     try {
       setSending(true);
-      setError("");
+      setActionError("");
 
-      let sessionId = activeChat;
       if (!sessionId || sessionId === "undefined" || sessionId === "null") {
         const session = await createChatSession("New conversation", context);
-        sessionId = session.chat_id || session.id;
+        sessionId = String(getSessionId(session) ?? "");
         if (!sessionId) throw new Error("The chat session could not be created.");
-        setChats((current) => [{ ...session, id: sessionId }, ...current]);
+        await updateSessionCache(session, sessionId);
         setActiveChat(sessionId);
-        setMessages([]);
+        setPendingMessage(null);
       }
 
-      setMessages((current) => [...current, { role: "user", text: value, createdAt: new Date().toISOString() }]);
+      setPendingMessage({ sessionId, user: userMessage, assistant: null });
       setQuestion("");
       let response;
       try {
@@ -104,27 +168,35 @@ export default function AskWorkspace({ initialDocumentId = null }) {
       } catch (requestError) {
         if (requestError.status !== 404) throw requestError;
         const session = await createChatSession("New conversation", context);
-        sessionId = session.chat_id || session.id;
-        setChats((current) => [{ ...session, id: sessionId }, ...current.filter((chat) => chat.id !== activeChat)]);
+        sessionId = String(getSessionId(session) ?? "");
+        if (!sessionId) throw new Error("The chat session could not be created.");
+        await updateSessionCache(session, sessionId);
         setActiveChat(sessionId);
+        setPendingMessage({ sessionId, user: userMessage, assistant: null });
         response = await askChatQuestion(sessionId, value, context);
       }
-      const answer = response.answer ?? response.content ?? response.text ?? response.data?.answer;
+
+      const payload = response?.data ?? response?.result ?? response;
+      const answer = payload?.answer ?? payload?.content ?? payload?.text ?? payload?.message?.content;
       if (!answer) throw new Error("The assistant returned an empty answer.");
-      const responseCitations = response.citations ?? response.data?.citations;
+      const responseCitations = payload?.citations ?? payload?.sources ?? payload?.message?.citations;
       const citations = Array.isArray(responseCitations) ? responseCitations : [];
-      setMessages((current) => [...current, { role: "assistant", text: answer, citations, createdAt: new Date().toISOString() }]);
+      const assistantMessage = { role: "assistant", text: answer, citations, createdAt: new Date().toISOString() };
+      setPendingMessage({ sessionId, user: userMessage, assistant: assistantMessage });
       setActiveSourceIndex(0);
       setSourceCitations(null);
+
       try {
         const savedMessages = await getChatMessages(sessionId);
-        setMessages((savedMessages.messages || savedMessages.data || []).map(normalizeChatMessage));
-      } catch (messageError) {
-        if (messageError.status !== 404) throw messageError;
+        await mutateSWR(["chat-messages", String(sessionId)], savedMessages, { revalidate: false });
+        setPendingMessage(null);
+      } catch {
+        // Keep the answer visible if the message history endpoint is temporarily unavailable.
       }
+      void mutateSessions().catch(() => {});
     } catch (requestError) {
-      setError(requestError.message || "Unable to answer your question.");
-      setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== "user"));
+      setActionError(requestError.message || "Unable to answer your question.");
+      setPendingMessage(null);
     } finally {
       setSending(false);
     }
@@ -132,41 +204,44 @@ export default function AskWorkspace({ initialDocumentId = null }) {
 
   const newChat = async () => {
     try {
-      setError("");
+      setActionError("");
       const session = await createChatSession("New conversation", context);
-      const sessionId = session.chat_id || session.id;
+      const sessionId = String(getSessionId(session) ?? "");
       if (!sessionId) throw new Error("The chat session could not be created.");
-      setChats((current) => [{ ...session, id: sessionId }, ...current]);
+      await updateSessionCache(session, sessionId);
       setActiveChat(sessionId);
-      setMessages([]);
+      setPendingMessage(null);
       setSourceCitations(null);
       setActiveSourceIndex(0);
     } catch (requestError) {
-      setError(requestError.message || "Unable to create a conversation.");
+      setActionError(requestError.message || "Unable to create a conversation.");
     }
   };
 
   const removeChat = async (sessionId) => {
     try {
+      setActionError("");
       await deleteChatSession(sessionId);
-      setChats((current) => current.filter((chat) => String(chat.chat_id || chat.id) !== String(sessionId)));
+      await mutateSessions((current) => withSessions(current, (sessions) =>
+        sessions.filter((chat) => String(getSessionId(chat)) !== String(sessionId))
+      ), { revalidate: false });
       if (String(activeChat) === String(sessionId)) {
         setActiveChat(null);
-        setMessages([]);
+        setPendingMessage(null);
         setSourceCitations(null);
         setActiveSourceIndex(0);
       }
     } catch (requestError) {
-      setError(requestError.message || "Unable to delete this conversation.");
+      setActionError(requestError.message || "Unable to delete this conversation.");
     }
   };
 
   const selectChat = (chat) => {
-    setMessages([]);
+    setPendingMessage(null);
     setSourceCitations(null);
     setActiveSourceIndex(0);
-    setError("");
-    setActiveChat(chat.chat_id || chat.id);
+    setActionError("");
+    setActiveChat(String(getSessionId(chat)));
     setContext(Array.isArray(chat.document_ids) ? chat.document_ids : []);
   };
 
@@ -184,12 +259,7 @@ export default function AskWorkspace({ initialDocumentId = null }) {
 
   return (
     <main className="workspace-page ask-workspace-page">
-      <div className="workspace-page-heading ask-page-heading">
-        <div>
-          <p>Grounded answers / Workspace assistant</p>
-          <h1>Ask উপলব্ধি</h1>
-          <span>Ask questions across your selected documents and inspect the sources behind each answer.</span>
-        </div>
+      <div className="workspace-page-heading ask-page-heading workspace-action-heading">
         <button className="workspace-primary-button" type="button" onClick={newChat}><Plus size={15} /> New chat</button>
       </div>
 
@@ -232,7 +302,7 @@ export default function AskWorkspace({ initialDocumentId = null }) {
           onRemoveChat={removeChat}
         />
         <ConversationPanel
-          title={chats.find((chat) => String(chat.chat_id || chat.id) === String(activeChat))?.title || "New conversation"}
+          title={chats.find((chat) => String(getSessionId(chat)) === String(activeChat))?.title || "New conversation"}
           contextCount={context.length}
           messages={messages}
           citations={latestCitations}

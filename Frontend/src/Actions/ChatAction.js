@@ -1,13 +1,19 @@
 import { apiRequest } from "./api.js";
 
-export const listChatSessions = (page = 1, limit = 20) =>
-  apiRequest(`/api/chat/sessions?page=${page}&limit=${limit}`);
+export const WORKSPACE_CHAT_SESSIONS_CACHE_KEY = "workspace-chat-sessions";
 
-export const createChatSession = (title = "New conversation", documentIds = []) =>
-  apiRequest("/api/chat/sessions", {
+export const listChatSessions = (page = 1, limit = 20) => {
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  return apiRequest(`/api/chat/sessions?${query.toString()}`);
+};
+
+export const createChatSession = async (title = "New conversation", documentIds = []) => {
+  const response = await apiRequest("/api/chat/sessions", {
     method: "POST",
     body: { title, document_ids: documentIds },
   });
+  return response?.session ?? response?.data?.session ?? response?.data ?? response;
+};
 
 export const getChatMessages = (sessionId) =>
   apiRequest(`/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`);

@@ -1,11 +1,12 @@
 const getBaseUrl = () => {
   try {
+    if (import.meta.env.DEV) return '';
     const envUrl = import.meta.env.VITE_API_BASE_URL;
     if (envUrl) return envUrl.replace(/\/$/, '');
-  } catch (e) {
-    console.warn('VITE_API_BASE_URL not found');
+  } catch {
+    // Keep API requests same-origin if Vite does not expose environment metadata.
   }
-  return 'http://localhost:8001';
+  return '';
 };
 
 const BASE_URL = getBaseUrl();

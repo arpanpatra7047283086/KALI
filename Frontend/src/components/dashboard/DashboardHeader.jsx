@@ -1,12 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, ChevronDown, Layers, Menu, Search, X } from "lucide-react";
-import { LogoMark } from "../Logo.jsx";
+import { Bell, ChevronDown, Menu, X } from "lucide-react";
+import { LogoWordmark } from "../Logo.jsx";
+import { getProfile } from "../../Actions/ProfileAction.js";
+
+const DASHBOARD_NAV_ITEMS = ["Home", "Dashboard", "Documents", "Ask উপলব্ধি"];
+
+const getAvatarUrl = (avatar) => {
+  if (typeof avatar === "string") return avatar;
+  return avatar?.secure_url || avatar?.url || avatar?.src || "";
+};
 
 export default function DashboardHeader({ onNavigate, activeView = "Dashboard", user }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState(() => getAvatarUrl(user?.avatar));
   const headerRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    getProfile()
+      .then((profile) => {
+        if (active) setAvatarUrl(getAvatarUrl(profile?.avatar));
+      })
+      .catch(() => {});
+
+    const updateAvatar = (event) => {
+      setAvatarUrl(getAvatarUrl(event.detail?.avatar));
+    };
+    window.addEventListener("upolabdhi-avatar-updated", updateAvatar);
+    return () => {
+      active = false;
+      window.removeEventListener("upolabdhi-avatar-updated", updateAvatar);
+    };
+  }, []);
 
   useEffect(() => {
     const closeMenus = (event) => {
@@ -39,15 +66,14 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
       </button>
 
       <button className="dashboard-brand" type="button" onClick={() => navigate("Dashboard")}>
-        <LogoMark className="dashboard-brand-mark" tone="workspace" />
         <span>
-          <strong>উপলব্ধি</strong>
+          <LogoWordmark className="dashboard-brand-wordmark" tone="workspace" />
           <small>Understand more</small>
         </span>
       </button>
 
       <nav className="dashboard-nav" aria-label="Dashboard navigation">
-        {["Dashboard", "Documents", "Ask উপলব্ধি"].map((item) => (
+        {DASHBOARD_NAV_ITEMS.map((item) => (
           <button
             key={item}
             type="button"
@@ -60,11 +86,6 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
       </nav>
 
       <div className="dashboard-header-tools">
-        <label className="dashboard-search">
-          <Search size={16} aria-hidden="true" />
-          <input type="search" placeholder="Search documents and chats..." aria-label="Search workspace" />
-        </label>
-
         <div className="dashboard-popover-wrap">
           <button
             className="dashboard-icon-button"
@@ -95,16 +116,6 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
           )}
         </div>
 
-        <button
-          className="dashboard-icon-button dashboard-library-shortcut"
-          type="button"
-          aria-label="Open documents"
-          title="Open documents"
-          onClick={() => navigate("Documents")}
-        >
-          <Layers size={19} />
-        </button>
-
         <div className="dashboard-popover-wrap">
           <button
             className="dashboard-profile"
@@ -115,7 +126,11 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
               setNotificationsOpen(false);
             }}
           >
-            <span className="dashboard-avatar">{(user?.name || user?.email || "U").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</span>
+            <span className="dashboard-avatar">
+              {avatarUrl
+                ? <img src={avatarUrl} alt="" />
+                : (user?.name || user?.email || "U").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
+            </span>
             <span className="dashboard-profile-copy">
               <strong>{user?.name || user?.email || "User"}</strong>
               <small>Product workspace</small>
@@ -125,10 +140,11 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
           {profileOpen && (
             <div className="dashboard-popover dashboard-profile-menu">
               <strong>Your account</strong>
+              <button type="button" onClick={() => navigate("Home")}>Home</button>
               <button type="button" onClick={() => navigate("Profile")}>Profile</button>
               <button type="button" onClick={() => navigate("Settings")}>Settings</button>
               <button type="button" onClick={() => navigate("Help")}>Help &amp; support</button>
-              <button type="button" onClick={() => navigate("Sign out")}>Sign out</button>
+              <button className="dashboard-signout" type="button" onClick={() => navigate("Sign out")}>Sign out</button>
             </div>
           )}
         </div>
@@ -136,7 +152,7 @@ export default function DashboardHeader({ onNavigate, activeView = "Dashboard", 
 
       {menuOpen && (
         <nav id="dashboard-mobile-navigation" className="dashboard-mobile-nav" aria-label="Mobile dashboard navigation">
-          {["Dashboard", "Documents", "Ask উপলব্ধি"].map((item) => (
+          {DASHBOARD_NAV_ITEMS.map((item) => (
             <button
               key={item}
               type="button"

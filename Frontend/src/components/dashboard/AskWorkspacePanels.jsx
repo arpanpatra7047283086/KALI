@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
-  Bot,
   Check,
   Copy,
   FileText,
@@ -18,13 +17,16 @@ import {
 } from "lucide-react";
 import { CircularLoader } from "../Loader.jsx";
 
-const getChatId = (chat) => chat.chat_id || chat.id;
+const getChatId = (chat) => String(chat.chat_id ?? chat.id ?? "");
 
 const formatTime = (value) => {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
 };
 
 const getHistoryGroup = (value) => {
@@ -49,20 +51,41 @@ export function ChatHistoryPanel({
   collapsed,
   onToggleCollapsed,
   onNewChat,
+  newChatDisabled = false,
   onSelectChat,
   onRemoveChat,
 }) {
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const filteredChats = chats
     .filter((chat) => (chat.title || "Untitled conversation").toLowerCase().includes(query.toLowerCase()))
-    .sort((first, second) => new Date(second.updated_at || 0) - new Date(first.updated_at || 0));
+    .sort((first, second) => new Date(second.updated_at || second.created_at || 0) - new Date(first.updated_at || first.created_at || 0));
   const groupedChats = filteredChats.reduce((groups, chat) => {
-    const label = getHistoryGroup(chat.updated_at);
+    const label = getHistoryGroup(chat.updated_at || chat.created_at);
     const group = groups.get(label) || [];
     group.push(chat);
     groups.set(label, group);
     return groups;
   }, new Map());
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLower === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+      if (event.key === "Escape") setSearchOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  const searchResults = chats
+    .filter((chat) => {
+      const searchText = `${chat.title || ""} ${chat.preview || ""} ${chat.last_message || ""}`.toLowerCase();
+      return searchText.includes(query.toLowerCase());
+    })
+    .sort((first, second) => new Date(second.updated_at || second.created_at || 0) - new Date(first.updated_at || first.created_at || 0));
 
   return (
     <aside className={`workspace-panel workspace-chat-history ${collapsed ? "is-collapsed" : ""}`} aria-label="Chat history">
@@ -74,6 +97,14 @@ export function ChatHistoryPanel({
         <div className="workspace-history-actions">
           <button
             type="button"
+            className="workspace-history-search-button"
+            aria-label="Search chats"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search size={17} />
+          </button>
+          <button
+            type="button"
             className="workspace-history-toggle"
             aria-label={collapsed ? "Expand chat history" : "Collapse chat history"}
             aria-expanded={!collapsed}
@@ -81,24 +112,15 @@ export function ChatHistoryPanel({
           >
             {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
-          <button type="button" className="workspace-history-new" onClick={onNewChat} aria-label="Start a new chat">
-            <Plus size={19} />
-          </button>
         </div>
       </div>
 
       {!collapsed && (
         <>
-          <label className="workspace-history-search">
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search chat history"
-              placeholder="Search chats..."
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
+          <button type="button" className="workspace-history-new-chat" onClick={onNewChat} disabled={newChatDisabled}>
+            <Plus size={18} />
+            <span>New chat</span>
+          </button>
           <div className="workspace-history-list">
             {groupedChats.size === 0 && (
               <p className="workspace-empty">
@@ -110,17 +132,13 @@ export function ChatHistoryPanel({
                 <h3>{group}</h3>
                 {groupChats.map((chat) => {
                   const chatId = getChatId(chat);
-                  const documentCount = Array.isArray(chat.document_ids) ? chat.document_ids.length : null;
-                  const meta = [formatTime(chat.updated_at), documentCount === null ? null : `${documentCount} ${documentCount === 1 ? "document" : "documents"}`]
-                    .filter(Boolean)
-                    .join(" · ");
+                  const meta = formatTime(chat.updated_at || chat.created_at);
 
                   return (
-                    <article className={activeChat === chatId ? "active" : ""} key={chatId}>
+                    <article className={String(activeChat) === chatId ? "active" : ""} key={chatId}>
                       <button type="button" className="workspace-history-main" onClick={() => onSelectChat(chat)}>
                         <strong>{chat.title || "Untitled conversation"}</strong>
-                        <span>{chat.preview || chat.last_message || "Open this conversation"}</span>
-                        <small>{meta || "Saved conversation"}</small>
+                        <small>{meta || formatTime(chat.updated_at || chat.created_at) || "Saved"}</small>
                       </button>
                       <button
                         type="button"
@@ -137,6 +155,49 @@ export function ChatHistoryPanel({
             ))}
           </div>
         </>
+      )}
+      {searchOpen && (
+        <div className="workspace-chat-search-backdrop" role="presentation" onMouseDown={() => setSearchOpen(false)}>
+          <section
+            className="workspace-chat-search-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search chats"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <label className="workspace-chat-search-input">
+              <Search size={20} aria-hidden="true" />
+              <input
+                autoFocus
+                type="search"
+                value={query}
+                placeholder="Search chats..."
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <button type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}>
+                <X size={18} />
+              </button>
+            </label>
+            <div className="workspace-chat-search-results">
+              <span>{query ? "Search results" : "Recent chats"}</span>
+              {searchResults.map((chat) => (
+                <button
+                  type="button"
+                  key={getChatId(chat)}
+                  onClick={() => {
+                    onSelectChat(chat);
+                    setSearchOpen(false);
+                  }}
+                >
+                  <span className="workspace-chat-search-result-icon" />
+                  <strong>{chat.title || "Untitled conversation"}</strong>
+                  <small>{formatTime(chat.updated_at || chat.created_at) || "Saved conversation"}</small>
+                </button>
+              ))}
+              {!searchResults.length && <p>No conversations match your search.</p>}
+            </div>
+          </section>
+        </div>
       )}
     </aside>
   );
@@ -229,7 +290,7 @@ export function ConversationPanel({
       <div className="workspace-chat-messages" aria-live="polite">
         {!messages.length && (
           <div className="workspace-ask-empty">
-            <span><Bot size={20} /></span>
+            <span aria-hidden="true">উ</span>
             <div>
               <strong>Welcome to Ask উপলব্ধি</strong>
               <p>Select documents above, then ask a question about their contents.</p>
@@ -253,7 +314,7 @@ export function ConversationPanel({
 
           return (
             <div key={`${message.role}-${index}`} className="workspace-message assistant">
-              <span className="workspace-message-mark"><Bot size={18} /></span>
+              <span className="workspace-message-mark" aria-hidden="true">উ</span>
               <div className="workspace-answer-card">
                 <div className="workspace-answer-heading">
                   <strong>উপলব্ধি</strong>
@@ -290,12 +351,9 @@ export function ConversationPanel({
           );
         })}
         {sending && (
-          <div className="workspace-message assistant workspace-thinking">
-            <span className="workspace-message-mark"><Bot size={17} /></span>
-            <div className="workspace-answer-card">
-              <strong>উপলব্ধি</strong>
-              <span><i /><i /><i /></span>
-            </div>
+          <div className="workspace-thinking" role="status" aria-label="Upolabdhi is preparing an answer">
+            <strong>উপলব্ধি</strong>
+            <span aria-hidden="true"><i /><i /><i /></span>
           </div>
         )}
         <div ref={messagesEndRef} />
@@ -346,16 +404,42 @@ const getRelevance = (citation) => {
   return `${Math.round(numericValue <= 1 ? numericValue * 100 : numericValue)}%`;
 };
 
-export function SourcesPanel({ citations, documents, activeSourceIndex, onSelectSource, onClose }) {
+export function SourcesPanel({ citations, documents, contextDocuments = [], activeSourceIndex, onSelectSource, onRemoveDocument, onClose }) {
   return (
     <aside className="workspace-panel workspace-sources-panel" aria-label="Sources for the current answer">
       <div className="workspace-sources-heading">
         <div>
           <h2>Sources</h2>
-          <span>{citations.length} {citations.length === 1 ? "citation" : "citations"}</span>
+          <span>{contextDocuments.length} {contextDocuments.length === 1 ? "document" : "documents"} · {citations.length} {citations.length === 1 ? "citation" : "citations"}</span>
         </div>
         <button type="button" aria-label="Close sources panel" onClick={onClose}><X size={18} /></button>
       </div>
+      {!!contextDocuments.length && (
+        <div className="workspace-context-source-list" aria-label="Selected source documents">
+          {contextDocuments.map((document, index) => {
+            const filename = document.filename || document.name || document.title || `Document ${index + 1}`;
+            const title = document.title || document.name || filename;
+            const extension = filename.includes(".") ? filename.split(".").pop().toUpperCase() : "DOC";
+            return (
+              <article className="workspace-context-source-card" key={String(document.id ?? document.document_id ?? document._id ?? index)}>
+                <span className={`workspace-source-file-icon ${extension.toLowerCase()}`}><FileText size={18} /></span>
+                <div>
+                  <strong>{title}</strong>
+                  <small>{extension} · Selected document</small>
+                </div>
+                <button
+                  type="button"
+                  className="workspace-context-source-remove"
+                  aria-label={`Remove ${title} from chat context`}
+                  onClick={() => onRemoveDocument(document.id ?? document.document_id ?? document._id)}
+                >
+                  <X size={14} />
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      )}
       {citations.length ? (
         <div className="workspace-source-list">
           {citations.map((citation, index) => {

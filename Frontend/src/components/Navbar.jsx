@@ -4,6 +4,7 @@ import { ArrowUpRight, ChevronDown, LogOut, Menu, MessageCircle, X } from "lucid
 import Logo from "./Logo.jsx";
 import { useUI } from "../context/UIContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import { getProfile } from "../Actions/ProfileAction.js";
 
 const ABOUT_LINKS = [
   { to: "/about", label: "About us", hint: "Mission and how RAG works" },
@@ -24,7 +25,30 @@ export default function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileAvatar, setProfileAvatar] = useState("");
   const aboutRef = useRef(null);
+  const profileRef = useRef(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    getProfile()
+      .then((profile) => {
+        const avatar = profile?.avatar;
+        if (active) setProfileAvatar(typeof avatar === "string" ? avatar : avatar?.secure_url || avatar?.url || "");
+      })
+      .catch(() => {});
+    const onAvatarUpdated = (event) => {
+      const avatar = event.detail?.avatar;
+      setProfileAvatar(typeof avatar === "string" ? avatar : avatar?.secure_url || avatar?.url || "");
+    };
+    window.addEventListener("upolabdhi-avatar-updated", onAvatarUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("upolabdhi-avatar-updated", onAvatarUpdated);
+    };
+  }, [user]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
@@ -58,6 +82,20 @@ export default function Navbar() {
       document.removeEventListener("keydown", onKey);
     };
   }, [aboutOpen]);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onClick = (event) => {
+      if (!profileRef.current?.contains(event.target)) setProfileOpen(false);
+    };
+    const onKey = (event) => event.key === "Escape" && setProfileOpen(false);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [profileOpen]);
 
   const aboutActive = pathname === "/about" || pathname === "/contact";
 
@@ -143,14 +181,34 @@ export default function Navbar() {
 
         <div className="flex items-center gap-2.5">
           {user ? (
-            <button
-              type="button"
-              onClick={signOut}
-              className="hidden items-center gap-2 rounded-full bg-cream px-4 py-2 text-sm font-semibold text-ink transition-colors hover:bg-mint sm:flex"
-            >
-              <LogOut className="size-4" aria-hidden="true" />
-              Sign out
-            </button>
+            <div ref={profileRef} className="relative hidden sm:block">
+              <button
+                type="button"
+                aria-expanded={profileOpen}
+                onClick={() => setProfileOpen((value) => !value)}
+                className="flex items-center gap-3 rounded-full bg-ink/80 py-1.5 pr-2 pl-1.5 text-left text-cream transition-colors hover:bg-ink"
+              >
+                <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-full bg-mint text-sm font-bold text-ink">
+                  {profileAvatar
+                    ? <img className="size-full object-cover" src={profileAvatar} alt="" />
+                    : (user?.name || user?.email || "U").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
+                </span>
+                <span className="min-w-0">
+                  <strong className="block max-w-36 truncate text-sm leading-tight">{user?.name || "Your account"}</strong>
+                  <small className="mt-1 block text-[11px] text-cream/55">Product workspace</small>
+                </span>
+                <ChevronDown className={`mr-1 size-4 text-cream/60 transition-transform ${profileOpen ? "rotate-180" : ""}`} />
+              </button>
+              {profileOpen && (
+                <div className="pop-in absolute right-0 top-full mt-3 w-56 rounded-2xl border border-cream/10 bg-ink-2/95 p-2 shadow-2xl backdrop-blur-xl">
+                  <Link to="/" onClick={() => setProfileOpen(false)} className="block rounded-xl px-3 py-2.5 text-sm text-cream hover:bg-cream/5">Home</Link>
+                  <Link to="/workspace" onClick={() => setProfileOpen(false)} className="block rounded-xl px-3 py-2.5 text-sm text-cream hover:bg-cream/5">Dashboard</Link>
+                  <Link to="/workspace#profile" onClick={() => setProfileOpen(false)} className="block rounded-xl px-3 py-2.5 text-sm text-cream hover:bg-cream/5">Profile</Link>
+                  <Link to="/workspace#settings" onClick={() => setProfileOpen(false)} className="block rounded-xl px-3 py-2.5 text-sm text-cream hover:bg-cream/5">Settings</Link>
+                  <button type="button" onClick={() => { setProfileOpen(false); signOut(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm text-red-300 hover:bg-cream/5"><LogOut className="size-4" /> Sign out</button>
+                </div>
+              )}
+            </div>
           ) : (
             <>
               <Link

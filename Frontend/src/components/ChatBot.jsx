@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, RotateCcw, Sparkles, X } from "lucide-react";
-import { LogoMark } from "./Logo.jsx";
+import { LogoWordmark } from "./Logo.jsx";
 import { useUI } from "../context/UIContext.jsx";
 import { streamChat } from "../services/chat.js";
 
@@ -154,7 +154,7 @@ export default function ChatBot() {
               <X className="size-3.5" />
             </button>
             <button type="button" onClick={() => setChatOpen(true)} className="flex gap-3 text-left">
-              <LogoMark tone="light" className="size-8 shrink-0" />
+              <LogoWordmark tone="light" className="shrink-0 text-xl" />
               <span>
                 <span className="block text-sm font-semibold">Upolabdhi</span>
                 <span className="mt-0.5 block text-sm leading-snug text-ink/60">
@@ -178,7 +178,7 @@ export default function ChatBot() {
       >
         <header className="flex items-center gap-3 border-b border-ink/10 px-5 py-4">
           <div className="relative">
-            <LogoMark tone="light" className="size-10" />
+            <LogoWordmark tone="light" className="text-xl" />
             <span className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-paper bg-emerald" />
           </div>
           <div className="min-w-0 flex-1">
@@ -207,7 +207,7 @@ export default function ChatBot() {
           {messages.map((m) =>
             m.role === "assistant" ? (
               <div key={m.id} className="fade-in flex gap-2.5">
-                <LogoMark tone="light" className="mt-0.5 size-7 shrink-0" />
+                <span className="mt-0.5 shrink-0 text-sm text-[#25b981]" aria-hidden="true">উ</span>
                 <div className="max-w-[85%] rounded-2xl rounded-tl-md bg-sage/70 px-4 py-3 text-[14px] leading-relaxed">
                   <MessageText text={m.content} />
                 </div>
@@ -223,7 +223,7 @@ export default function ChatBot() {
 
           {status === "thinking" && (
             <div className="flex gap-2.5" aria-label="Assistant is typing">
-              <LogoMark tone="light" className="mt-0.5 size-7 shrink-0" />
+              <span className="mt-0.5 shrink-0 text-sm text-[#25b981]" aria-hidden="true">উ</span>
               <div className="flex items-center gap-1 rounded-2xl rounded-tl-md bg-sage/70 px-4 py-4">
                 {[0, 1, 2].map((i) => (
                   <span

@@ -1,6 +1,5 @@
 const getBaseUrl = () => {
   try {
-    if (import.meta.env.DEV) return '';
     const envUrl = import.meta.env.VITE_API_BASE_URL;
     if (envUrl) return envUrl.replace(/\/$/, '');
   } catch {
@@ -88,9 +87,17 @@ const refreshAccessToken = async () => {
 export const apiRequest = async (endpoint, options = {}, retryOnUnauthorized = true) => {
   const { responseType = 'json', ...requestOptions } = options;
   const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-  const url = `${BASE_URL}${path}`;
+  const method = String(requestOptions.method || 'GET').toUpperCase();
+  const separator = path.includes('?') ? '&' : '?';
+  const url = `${BASE_URL}${path}${method === 'GET'
+    ? `${separator}_frontend_cache=${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    : ''}`;
 
-  const headers = { 'Accept': 'application/json', ...requestOptions.headers };
+  const headers = {
+    'Accept': responseType === 'blob' ? '*/*' : (requestOptions.headers?.Accept || 'application/json'),
+    ...(method === 'GET' ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' } : {}),
+    ...requestOptions.headers,
+  };
   const token = getAccessToken();
   if (token) headers['Authorization'] = 'Bearer ' + token;
 
@@ -101,7 +108,12 @@ export const apiRequest = async (endpoint, options = {}, retryOnUnauthorized = t
   }
 
   try {
-    const response = await fetch(url, { ...requestOptions, headers, body });
+    const response = await fetch(url, {
+      ...requestOptions,
+      ...(method === 'GET' ? { cache: 'no-store' } : {}),
+      headers,
+      body,
+    });
 
     
     if (response.status === 204) return null;

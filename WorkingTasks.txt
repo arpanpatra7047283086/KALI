@@ -1,0 +1,11 @@
+1. Dashboard usage portion setup (New API)
+2. Overal hosting refresh page (404 Not Found Showing)
+3. Delete all document Sudo rm all document (Confirmation Like Github) && When after delete api through latest data fetch (Trigger Documents page coming time api work also.)
+4. Copy
+Regenerate
+Useful
+Not useful  -- on ghat portion   keep logo only
+5. Document upload reject show in frontend (File Size Highest Limit : ) > 
+	i> Invalid extention of file  ii> >20MB   iii> >30Page  iv> >30,000 token   v> per 	user 15 file atlist exceded      vi> Per use 100mb over 
+6. Frontend text   previous type   (Compare with old one : 'RAG question answering Turn every document into aconversation.')
+7. UPOLABDHI logo  :  U -> green colour   others white  (Bengali)

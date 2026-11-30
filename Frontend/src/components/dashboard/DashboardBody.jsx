@@ -8,6 +8,7 @@ import {
   listChatSessions,
   WORKSPACE_CHAT_SESSIONS_CACHE_KEY,
 } from "../../Actions/ChatAction.js";
+import { CircularLoader } from "../Loader.jsx";
 
 const getRows = (response, key) => {
   if (Array.isArray(response)) return response;
@@ -82,6 +83,7 @@ export default function DashboardBody({ onNavigate, userName = "there", onSignOu
 
   return (
     <main className="dashboard-main">
+      {loading && <CircularLoader overlay label="Loading dashboard" />}
       <div className="dashboard-page-heading">
         <div>
           <p>Workspace overview</p>

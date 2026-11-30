@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import { MoreVertical, Search, Trash2, Upload, X } from "lucide-react";
+import { Download, MoreVertical, Pencil, Search, Trash2, Upload, X } from "lucide-react";
 import FileTypeIcon from "../components/dashboard/FileTypeIcon.jsx";
 import {
   deleteAllDocuments,
   deleteDocument,
   getDocumentDetails,
+  getRawDocument,
   listWorkspaceDocuments,
   uploadDocument,
+  updateDocument,
   WORKSPACE_DOCUMENTS_CACHE_KEY,
 } from "../Actions/DashboardAction.js";
 import { CircularLoader } from "../components/Loader.jsx";
@@ -68,7 +70,7 @@ const normalizeDocument = (document) => {
     progress,
     currentStep,
     processingError: processingError ? String(processingError) : "",
-    summary: document.summary || document.description || "Uploaded to your workspace library and ready to explore.",
+    summary: document.summary || document.overview || document.description || null,
     keywords: getDocumentKeywords(document),
   };
 };
@@ -90,6 +92,64 @@ const getUploadedDocuments = (response) => {
 };
 
 const unwrapDocumentResponse = (response) => response?.document ?? response?.data?.document ?? response?.data ?? response;
+
+const DOCUMENT_DETAILS_CACHE_KEY = "kali-document-details-v1";
+const DOCUMENT_DETAILS_FINGERPRINT_KEY = "kali-document-details-fingerprints-v1";
+
+const readDocumentDetailsCache = () => {
+  try {
+    const cached = JSON.parse(localStorage.getItem(DOCUMENT_DETAILS_CACHE_KEY) || "{}");
+    return cached && typeof cached === "object" ? cached : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeDocumentDetailsCache = (details) => {
+  try {
+    localStorage.setItem(DOCUMENT_DETAILS_CACHE_KEY, JSON.stringify(details));
+  } catch {
+    // API-backed in-memory document details remain usable.
+  }
+};
+
+const readDocumentFingerprints = () => {
+  try {
+    const cached = JSON.parse(localStorage.getItem(DOCUMENT_DETAILS_FINGERPRINT_KEY) || "{}");
+    return cached && typeof cached === "object" ? cached : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeDocumentFingerprints = (fingerprints) => {
+  try {
+    localStorage.setItem(DOCUMENT_DETAILS_FINGERPRINT_KEY, JSON.stringify(fingerprints));
+  } catch {
+    // API-backed in-memory details remain usable.
+  }
+};
+
+const documentFingerprint = (document) => String(document.status ?? "");
+
+const hasRichDocumentDetails = (detail) => Boolean(
+  detail && (
+    detail.processing
+    || detail.metadata
+    || detail.overview != null
+    || detail.summary != null
+    || typeof detail.chunk_count === "number"
+  )
+) && !(
+  String(detail.status || "").toLowerCase() === "ready"
+  && detail.overview == null
+  && detail.summary == null
+);
+
+const getDefinedDocument = (document, fallback = {}) => ({
+  ...fallback,
+  ...Object.fromEntries(Object.entries(document || {}).filter(([, value]) => value !== undefined)),
+});
 
 const getStatusCopy = (document) => {
   if (document.status === "Ready") return "Document is ready.";
@@ -115,9 +175,15 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
   const [pendingUpload, setPendingUpload] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [downloadingId, setDownloadingId] = useState(null);
   const [actionError, setActionError] = useState("");
+  const [renameId, setRenameId] = useState(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [pageDragging, setPageDragging] = useState(false);
   const fileInput = useRef(null);
   const hasAutoSelected = useRef(false);
+  const [detailsRevision, setDetailsRevision] = useState(0);
   const {
     data,
     error: loadError,
@@ -127,13 +193,87 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
     WORKSPACE_DOCUMENTS_CACHE_KEY,
     () => listWorkspaceDocuments({ page: 1, limit: 100 }),
     {
+      keepPreviousData: true,
+      revalidateOnMount: true,
       refreshInterval: (currentData) => getDocumentRows(currentData).some((document) =>
         ["uploaded", "processing"].includes(String(document.status || "").toLowerCase())
       ) ? 2500 : 0,
     },
   );
 
-  const documents = getDocumentRows(data).map(normalizeDocument).filter((document) => document.id != null);
+  const [documentDetailsById, setDocumentDetailsById] = useState(readDocumentDetailsCache);
+  const [loadingDetailIds, setLoadingDetailIds] = useState(new Set());
+  const detailRequestIds = useRef(new Set());
+
+  useEffect(() => {
+    const rows = getDocumentRows(data);
+    if (!rows.length) {
+      setLoadingDetailIds(new Set());
+      return undefined;
+    }
+
+    const rowIds = rows
+      .map((row) => row.id ?? row.document_id ?? row._id)
+      .filter((documentId) => documentId != null)
+      .map(String);
+    const uniqueRowIds = [...new Set(rowIds)];
+    const cachedDetails = documentDetailsById;
+    const cachedFingerprints = readDocumentFingerprints();
+    const idsToFetch = uniqueRowIds.filter((documentId) => {
+      const row = rows.find((item) => String(item.id ?? item.document_id ?? item._id) === documentId);
+      if (!row) return false;
+      if (detailRequestIds.current.has(documentId)) return false;
+      return !hasRichDocumentDetails(cachedDetails[documentId])
+        || cachedFingerprints[documentId] !== documentFingerprint(row);
+    });
+    if (!idsToFetch.length) return undefined;
+
+    setLoadingDetailIds(new Set(idsToFetch.filter((documentId) => !documentDetailsById[String(documentId)])));
+    idsToFetch.forEach((documentId) => detailRequestIds.current.add(documentId));
+    Promise.all(rows.map(async (row) => {
+      const documentId = row.id ?? row.document_id ?? row._id;
+      if (documentId == null) return null;
+      if (!idsToFetch.includes(String(documentId))) return null;
+      try {
+        const detail = unwrapDocumentResponse(await getDocumentDetails(documentId));
+        return [String(documentId), detail || row];
+      } catch {
+        return null;
+      }
+    })).then((entries) => {
+        const details = Object.fromEntries(entries.filter(Boolean));
+        Object.entries(details).forEach(([documentId, detail]) => {
+          if (!detail?.id && !detail?.document_id && !detail?._id) {
+            detail.id = documentId;
+          }
+        });
+        setDocumentDetailsById((current) => {
+          const next = { ...current, ...details };
+          writeDocumentDetailsCache(next);
+          return next;
+        });
+        const fingerprints = readDocumentFingerprints();
+        rows.forEach((row) => {
+          const documentId = String(row.id ?? row.document_id ?? row._id);
+          if (details[documentId]) fingerprints[documentId] = documentFingerprint(row);
+        });
+        writeDocumentFingerprints(fingerprints);
+        idsToFetch.forEach((documentId) => detailRequestIds.current.delete(documentId));
+        setLoadingDetailIds((current) => {
+          const next = new Set(current);
+          idsToFetch.forEach((documentId) => next.delete(documentId));
+          return next;
+        });
+        idsToFetch.forEach((documentId) => detailRequestIds.current.delete(documentId));
+    });
+    return undefined;
+  }, [data, detailsRevision]);
+
+  const documents = getDocumentRows(data).map((row) => {
+    const documentId = row.id ?? row.document_id ?? row._id;
+    const detail = documentDetailsById[String(documentId)];
+    return normalizeDocument(detail ? { ...detail, ...row } : row);
+  }).filter((document) => document.id != null);
   const listedIds = new Set(documents.map((document) => String(document.id)));
   const pendingRows = pendingUpload.filter((document) => !document.id || !listedIds.has(String(document.id)));
   const allDocuments = [...pendingRows, ...documents];
@@ -141,33 +281,92 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
   const selectedRawDocument = selectedListDocument?.raw ?? selectedListDocument;
   const detailKey = selectedRawDocument?.id != null
     && !String(selectedRawDocument.id).startsWith("uploading-")
-    && ["processing", "failed"].includes(String(selectedRawDocument.status || "").toLowerCase())
     ? ["document-details", String(selectedRawDocument.id)]
     : null;
   const {
     data: detailResponse,
     error: detailError,
+    mutate: mutateDocumentDetails,
   } = useSWR(
     detailKey,
     ([, documentId]) => getDocumentDetails(documentId),
     {
+      keepPreviousData: true,
       refreshInterval: (currentData) => {
         const currentDocument = unwrapDocumentResponse(currentData);
         const currentStatus = String(currentDocument?.status ?? selectedRawDocument?.status ?? "").toLowerCase();
-        return currentStatus === "processing" ? 2500 : 0;
+        return ["uploaded", "processing"].includes(currentStatus) ? 2500 : 0;
       },
     },
   );
   const selectedDetail = unwrapDocumentResponse(detailResponse);
-  const selected = selectedListDocument && selectedDetail
+  const detailBelongsToSelectedDocument = selectedDetail?.id == null
+    || String(selectedDetail.id) === String(selectedRawDocument?.id);
+  const selected = selectedListDocument && selectedDetail && detailBelongsToSelectedDocument
     ? normalizeDocument({
-      ...selectedRawDocument,
-      ...selectedDetail,
-      status: selectedRawDocument?.status ?? selectedListDocument.status,
+      ...getDefinedDocument(selectedRawDocument),
+      ...getDefinedDocument(selectedDetail, selectedRawDocument),
       processing: selectedDetail.processing ?? selectedRawDocument?.processing,
       metadata: { ...(selectedRawDocument?.metadata || {}), ...(selectedDetail.metadata || {}) },
+      title: selectedRawDocument?.name || selectedDetail.title || selectedRawDocument?.title,
     })
     : selectedListDocument;
+
+  const [displayedProgressById, setDisplayedProgressById] = useState({});
+  const progressStartedAt = useRef({});
+  const progressKey = selected
+    ? `${selected.id}-${String(selected.status).toLowerCase()}`
+    : "";
+  const selectedProgressKey = selected ? String(selected.id) : "";
+  const displayedProgress = selectedProgressKey && Object.prototype.hasOwnProperty.call(displayedProgressById, selectedProgressKey)
+    ? displayedProgressById[selectedProgressKey]
+    : Math.min(Number(selected?.progress) || 0, selected?.status === "Processing" ? 92 : 100);
+
+  useEffect(() => {
+    if (!selectedProgressKey) return;
+    setDisplayedProgressById((current) => {
+      const initialProgress = selected.status === "Ready"
+        ? 100
+        : Math.min(Number(selected.progress) || 0, selected.status === "Processing" ? 92 : 100);
+      if (selected.status === "Ready") {
+        return { ...current, [selectedProgressKey]: 100 };
+      }
+      if (Object.prototype.hasOwnProperty.call(current, selectedProgressKey)) return current;
+      return { ...current, [selectedProgressKey]: initialProgress };
+    });
+  }, [progressKey]);
+
+  useEffect(() => {
+    if (!selected || !["Uploaded", "Processing"].includes(selected.status)) return undefined;
+
+    const startedAt = progressStartedAt.current[selectedProgressKey] || Date.now();
+    progressStartedAt.current[selectedProgressKey] = startedAt;
+    const timer = window.setInterval(() => {
+      const elapsedSeconds = (Date.now() - startedAt) / 1000;
+      const backendProgress = Math.max(0, Math.min(100, Number(selected.progress) || 0));
+      const simulatedProgress = selected.status === "Uploaded"
+        ? Math.min(8, elapsedSeconds * 0.35)
+        : Math.min(92, 8 + elapsedSeconds * 0.9);
+      const targetProgress = Math.min(92, Math.max(backendProgress, simulatedProgress));
+
+      setDisplayedProgressById((currentProgress) => {
+        const current = currentProgress[selectedProgressKey] ?? 0;
+        if (current >= targetProgress) return currentProgress;
+        return {
+          ...currentProgress,
+          [selectedProgressKey]: Math.min(targetProgress, current + Math.max(0.35, (targetProgress - current) * 0.12)),
+        };
+      });
+    }, 500);
+
+    return () => window.clearInterval(timer);
+  }, [progressKey, selected?.progress, selected?.status]);
+
+  const visibleProgress = selected?.status === "Ready"
+    ? 100
+    : selected?.status === "Failed"
+      ? Math.max(0, Math.min(100, Number(selected.progress) || displayedProgress))
+      : Math.round(displayedProgress);
   const error = actionError || loadError?.message || detailError?.message || "";
 
   useEffect(() => {
@@ -261,6 +460,7 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
       } catch {
         // Keep the successful upload response visible until the next revalidation.
       }
+      setDetailsRevision((revision) => revision + 1);
       if (!uploadedRows.length && !failures.length) {
         setActionError("The upload completed, but the server did not return a document record. Refresh the library to check its status.");
       }
@@ -270,6 +470,28 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
     } finally {
       setUploading(false);
       if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+
+  const downloadRawFile = async (document) => {
+    if (!document?.id || String(document.id).startsWith("uploading-")) return;
+    setDownloadingId(String(document.id));
+    setActionError("");
+    try {
+      const blob = await getRawDocument(document.id);
+      if (!blob) throw new Error("Could not retrieve file content.");
+      const url = window.URL.createObjectURL(blob);
+      const a = window.document.createElement("a");
+      a.href = url;
+      a.download = document.filename || `${document.name}.${document.type?.toLowerCase() || "pdf"}`;
+      window.document.body.appendChild(a);
+      a.click();
+      window.document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (requestError) {
+      setActionError(requestError.message || "Failed to download document file.");
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -283,10 +505,79 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
       if (String(selectedId) === String(document.id)) setSelectedId(null);
       setMenuId(null);
       try { await mutate(); } catch { /* The delete succeeded; SWR will retry the list request. */ }
+      setDetailsRevision((revision) => revision + 1);
+      setDocumentDetailsById((current) => {
+        const next = { ...current };
+        delete next[String(document.id)];
+        writeDocumentDetailsCache(next);
+        return next;
+      });
+      const fingerprints = readDocumentFingerprints();
+      delete fingerprints[String(document.id)];
+      writeDocumentFingerprints(fingerprints);
     } catch (requestError) {
       setActionError(requestError.message || "Unable to delete the document.");
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const startRename = (document) => {
+    setRenameId(document.id);
+    setRenameValue(document.name);
+    setMenuId(null);
+    setActionError("");
+  };
+
+  const cancelRename = () => {
+    setRenameId(null);
+    setRenameValue("");
+  };
+
+  const saveRename = async (document) => {
+    const title = renameValue.trim();
+    if (!title) {
+      setActionError("Document name cannot be empty.");
+      return;
+    }
+
+    setRenaming(true);
+    setActionError("");
+    try {
+      const response = await updateDocument(document.id, { title });
+      const updatedDocument = unwrapDocumentResponse(response) ?? { ...document.raw, id: document.id, title };
+      await mutate((current) => {
+        const rows = getDocumentRows(current).map((row) => {
+          const rowId = row.id ?? row.document_id ?? row._id;
+          return String(rowId) === String(document.id) ? { ...row, ...updatedDocument, title } : row;
+        });
+        return Array.isArray(current) ? rows : { ...current, documents: rows };
+      }, { revalidate: false });
+      const detailUpdate = {
+        ...updatedDocument,
+        id: document.id,
+        title,
+      };
+      setDocumentDetailsById((current) => {
+        const next = {
+          ...current,
+          [String(document.id)]: {
+            ...(current[String(document.id)] || {}),
+            ...detailUpdate,
+          },
+        };
+        writeDocumentDetailsCache(next);
+        return next;
+      });
+      await mutateDocumentDetails(detailUpdate, { revalidate: false });
+      setPendingUpload((current) => current.map((item) =>
+        String(item.id) === String(document.id) ? { ...item, name: title, title, raw: { ...item.raw, title } } : item
+      ));
+      cancelRename();
+    } catch (requestError) {
+      setActionError(requestError.message || "Unable to rename the document.");
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -300,6 +591,10 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
       setSelectedId(null);
       setMenuId(null);
       try { await mutate(); } catch { /* The delete succeeded; SWR will retry the list request. */ }
+      setDetailsRevision((revision) => revision + 1);
+      setDocumentDetailsById({});
+      writeDocumentDetailsCache({});
+      writeDocumentFingerprints({});
     } catch (requestError) {
       setActionError(requestError.message || "Unable to delete all documents.");
     } finally {
@@ -310,18 +605,46 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
   const selectDocument = (documentId) => {
     setSelectedId(documentId);
     hasAutoSelected.current = true;
+    mutateDocumentDetails();
   };
 
   return (
-    <main className={`workspace-page ${uploading || deleting ? "workspace-operation-loading" : ""}`}>
+    <main
+      className={`workspace-page ${uploading || deleting ? "workspace-operation-loading" : ""} ${pageDragging ? "workspace-page-dragging" : ""}`}
+      onDragEnter={(event) => {
+        if (event.dataTransfer?.types?.includes("Files")) {
+          event.preventDefault();
+          setPageDragging(true);
+        }
+      }}
+      onDragOver={(event) => {
+        if (event.dataTransfer?.types?.includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setPageDragging(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setPageDragging(false);
+        if (!uploading && !deleting) addFiles(event.dataTransfer.files);
+      }}
+    >
+      {pageDragging && !uploading && !deleting && (
+        <div className="workspace-page-drop-overlay" role="status">
+          <Upload size={28} />
+          <strong>Drop files anywhere to upload</strong>
+          <span>PDF, DOC, DOCX or TXT</span>
+        </div>
+      )}
       {(uploading || deleting) && (
         <div className="workspace-operation-overlay" role="status" aria-live="polite">
           <CircularLoader label={uploading ? "Uploading documents" : "Deleting documents"} />
         </div>
       )}
-      <div className="workspace-page-heading workspace-action-heading">
-        <small>Your library</small>
-      </div>
+      
 
       <input ref={fileInput} className="workspace-visually-hidden" type="file" accept=".pdf,.doc,.docx,.txt" multiple onChange={(event) => addFiles(event.target.files)} />
       <div className="workspace-document-controls">
@@ -369,7 +692,23 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
                       </span>
                     </span>
                   </button>
-                  <p className="workspace-library-summary">{item.summary}</p>
+                  {String(renameId) === String(item.id) ? (
+                    <form className="workspace-document-rename" onSubmit={(event) => { event.preventDefault(); saveRename(item); }}>
+                      <label htmlFor={`rename-document-${item.id}`} className="workspace-visually-hidden">Document name</label>
+                      <input
+                        id={`rename-document-${item.id}`}
+                        value={renameValue}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                        disabled={renaming}
+                        autoFocus
+                      />
+                      <div>
+                        <button type="submit" className="workspace-dark-button" disabled={renaming}>Save</button>
+                        <button type="button" className="workspace-outline-button" disabled={renaming} onClick={cancelRename}>Cancel</button>
+                      </div>
+                    </form>
+                  ) : null}
+                  <p className="workspace-library-summary">{loadingDetailIds.has(String(item.id)) ? "Loading document details…" : (item.summary || "No summary is available for this document yet.")}</p>
                   <button type="button" className="workspace-library-view-more" onClick={() => selectDocument(item.id)}>View more <span aria-hidden="true">→</span></button>
                   <div className="workspace-library-actions">
                     <button type="button" className="workspace-outline-button" disabled={item.status !== "Ready"} onClick={() => onAskDocument(item)}>Ask about this</button>
@@ -380,6 +719,14 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
                       </button>
                       {menuId === item.id && (
                         <div className="workspace-document-menu">
+                          <button
+                            type="button"
+                            onClick={() => downloadRawFile(item)}
+                            disabled={downloadingId === String(item.id) || `${item.id}`.startsWith("uploading-")}
+                          >
+                            <Download size={14} /> {downloadingId === String(item.id) ? "Downloading…" : "Download file"}
+                          </button>
+                          <button type="button" onClick={() => startRename(item)} disabled={renaming || `${item.id}`.startsWith("uploading-")}><Pencil size={14} /> Rename document</button>
                           <button type="button" onClick={() => removeDocument(item)} disabled={deleting || `${item.id}`.startsWith("uploading-")}><Trash2 size={14} /> Delete document</button>
                         </div>
                       )}
@@ -399,11 +746,24 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
           </div>
           {selected ? (
             <div className="workspace-details-content">
-              <div className="workspace-detail-file">
-                <span className={`workspace-file-icon ${selected.type.toLowerCase()}`}><FileTypeIcon type={selected.type} /></span>
-                <div><strong>{selected.name}</strong><small>{selected.type}</small></div>
+              <div className="workspace-detail-file" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span className={`workspace-file-icon ${selected.type.toLowerCase()}`}><FileTypeIcon type={selected.type} /></span>
+                  <div><strong>{selected.name}</strong><small>{selected.type}</small></div>
+                </div>
+                <button
+                  type="button"
+                  className="workspace-outline-button"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, padding: "5px 10px", height: "auto" }}
+                  onClick={() => downloadRawFile(selected)}
+                  disabled={downloadingId === String(selected.id) || String(selected.id).startsWith("uploading-")}
+                  title="Download / Fetch file via server"
+                >
+                  <Download size={13} />
+                  {downloadingId === String(selected.id) ? "Fetching…" : "Fetch file"}
+                </button>
               </div>
-              <section><h3>Summary</h3><p>{selected.summary}</p></section>
+              <section><h3>Summary</h3><p>{loadingDetailIds.has(String(selected.id)) ? "Loading document details…" : (selected.summary || "No summary is available for this document yet.")}</p></section>
               <section className="workspace-metadata-section">
                 <h3>Metadata</h3>
                 <div className="workspace-metadata">
@@ -413,20 +773,22 @@ export default function DocumentsWorkspace({ onAskDocument, initialDocumentId = 
                   <div><small>Status</small><strong>{selected.status}</strong></div>
                 </div>
               </section>
-              <section>
-                <div className="workspace-progress-heading"><h3>Processing progress</h3><strong>{selected.status === "Preview only" ? "Not processed" : `${selected.progress}%`}</strong></div>
-                <div
-                  className="workspace-progress-track"
-                  role="progressbar"
-                  aria-label={`Document processing progress: ${selected.progress}%`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={selected.progress}
-                >
-                  <span style={{ width: `${selected.progress}%` }} />
-                </div>
-                <p className="workspace-progress-copy" aria-live="polite">{getStatusCopy(selected)}</p>
-              </section>
+              {isActiveProcessing(selected) && (
+                <section>
+                  <div className="workspace-progress-heading"><h3>Processing progress</h3><strong>{`${visibleProgress}%`}</strong></div>
+                  <div
+                    className="workspace-progress-track"
+                    role="progressbar"
+                    aria-label={`Document processing progress: ${visibleProgress}%`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={visibleProgress}
+                  >
+                    <span style={{ width: `${visibleProgress}%` }} />
+                  </div>
+                  <p className="workspace-progress-copy" aria-live="polite">{getStatusCopy(selected)}</p>
+                </section>
+              )}
               <section>
                 <h3>Chunk information</h3>
                 <p>{selected.chunks ? `${selected.chunks} indexed ${selected.chunks === 1 ? "chunk" : "chunks"} in this document.` : "No indexed chunks yet."}</p>

@@ -28,7 +28,9 @@ export default function Workspace() {
   };
 
   const handleNavigate = (view, targetId = null) => {
-    if (view === "Documents") {
+    if (view === "Home") {
+      navigate("/", { replace: true });
+    } else if (view === "Documents") {
       setInitialDocumentId(targetId);
       setInitialChatId(null);
       setActiveView("Documents");
@@ -75,12 +77,22 @@ export default function Workspace() {
   return (
     <div className="dashboard-app">
       <DashboardHeader onNavigate={handleNavigate} activeView={activeView} user={user} />
-      {activeView === "Dashboard" && <DashboardBody onNavigate={handleNavigate} userName={firstName} onSignOut={onSignOut} />}
-      {activeView === "Documents" && <DocumentsWorkspace initialDocumentId={initialDocumentId} onAskDocument={askAboutDocument} />}
-      {activeView === "Ask উপলব্ধি" && <AskWorkspace initialDocumentId={initialDocumentId} initialChatId={initialChatId} />}
-      {activeView === "Profile" && <ProfileSettings mode="Profile" />}
-      {activeView === "Settings" && <ProfileSettings mode="Settings" />}
-      <DashboardFooter />
+      <div hidden={activeView !== "Dashboard"} aria-hidden={activeView !== "Dashboard"}>
+        <DashboardBody onNavigate={handleNavigate} userName={firstName} onSignOut={onSignOut} />
+      </div>
+      <div hidden={activeView !== "Documents"} aria-hidden={activeView !== "Documents"}>
+        <DocumentsWorkspace initialDocumentId={initialDocumentId} onAskDocument={askAboutDocument} />
+      </div>
+      <div hidden={activeView !== "Ask উপলব্ধি"} aria-hidden={activeView !== "Ask উপলব্ধি"}>
+        <AskWorkspace initialDocumentId={initialDocumentId} initialChatId={initialChatId} />
+      </div>
+      <div hidden={activeView !== "Profile"} aria-hidden={activeView !== "Profile"}>
+        <ProfileSettings mode="Profile" />
+      </div>
+      <div hidden={activeView !== "Settings"} aria-hidden={activeView !== "Settings"}>
+        <ProfileSettings mode="Settings" />
+      </div>
+      {activeView !== "Ask উপলব্ধি" && <DashboardFooter />}
     </div>
   );
 }

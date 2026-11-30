@@ -1,0 +1,21 @@
+.env
+
+
+.venv/
+venv/
+
+runcommand.txt
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+env/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+.LoadBalanceServer
